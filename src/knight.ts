@@ -1,16 +1,15 @@
 // 주인공 기사. 맨살이 한 군데도 안 보이는 두툼한 판금 갑옷이고, 각진 로우폴리 스타일이다.
-import { ball, box, cone, cyl, weld, type PartName, type Piece } from './rig'
+import * as THREE from 'three'
+import { bindHero, type Bones, type Hero } from './model'
+import { ball, box, cone, cyl, outlineMat, outlineOf, toon, weld, type Piece } from './rig'
 
 const C = {
   steel: 0x76869c, plate: 0x536277, shade: 0x3d485a, mail: 0x2a303d,
   brass: 0xd8a03a, cloth: 0x2b50a0, plume: 0xb3262a, leather: 0x5c3a24,
 }
 
-/** 관절 위치. rig.ts가 부위를 이 자리에 붙인다. */
-export const KNIGHT = { w: 0.285, hip: 0.115, hipY: 0.7, torsoY: 0.72, armY: 0.43, headY: 0.56 }
-
 /** 투구 틈으로 새어 나오는 눈빛. 조명을 받지 않는다. */
-export const knightFace = () =>
+const face = () =>
   weld([-1, 1].map((s): Piece => ({ g: box(0.075, 0.03, 0.02), c: 0xffc23a, p: [s * 0.075, 0.232, -0.25], r: [0, 0, s * 0.16] })))
 
 function head(): Piece[] {
@@ -94,6 +93,45 @@ const leg = (s: number): Piece[] => [
   { g: box(0.18, 0.03, 0.32), c: C.mail, p: [0, -0.685, -0.05] },
 ]
 
-export const knightParts = (): Record<PartName, Piece[]> => ({
-  torso: torso(), head: head(), armL: arm(-1), armR: arm(1), legL: leg(-1), legR: leg(1), tail: [],
-})
+const side = (s: number) => (s < 0 ? 'L' : 'R')
+const BONES: Bones = {
+  hips: 'Hips', spine: 'Spine', head: 'Head', elbow: 0.3,
+  arms: [-1, 1].map((s) => ['UpperArm' + side(s), 'Forearm' + side(s), 'Hand' + side(s)]) as Bones['arms'],
+  legs: [-1, 1].map((s) => ['Thigh' + side(s), 'Shin' + side(s), 'Foot' + side(s)]) as Bones['legs'],
+}
+
+/** 부위를 관절마다 나눠 조립한다. */
+export function buildKnight(): Hero {
+  const mat = toon()
+  const model = new THREE.Group()
+  /** 부모 좌표 (x, y)에 관절을 만들고, pieces를 off만큼 내려 붙인다. */
+  const node = (name: string, parent: THREE.Object3D, x: number, y: number, pieces: Piece[], off = 0) => {
+    const g = new THREE.Group()
+    g.name = name
+    g.position.set(x, y, 0)
+    parent.add(g)
+    if (pieces.length) {
+      const geo = weld(pieces).translate(0, -off, 0)
+      const mesh = new THREE.Mesh(geo, mat)
+      mesh.castShadow = true
+      g.add(mesh, new THREE.Mesh(outlineOf(geo, 0.011), outlineMat))
+    }
+    return g
+  }
+  const high = (y: number) => (p: Piece) => (p.p?.[1] ?? 0) > y
+  const low = (y: number) => (p: Piece) => (p.p?.[1] ?? 0) <= y
+  const hips = node('Hips', model, 0, 0.72, torso().filter(low(0.05)))
+  const spine = node('Spine', hips, 0, 0, torso().filter(high(0.05)))
+  const skull = node('Head', spine, 0, 0.56, head())
+  skull.scale.setScalar(0.9) // 어깨 너머 시야를 넓힌다.
+  skull.add(new THREE.Mesh(face(), new THREE.MeshBasicMaterial({ vertexColors: true })))
+  for (const s of [-1, 1]) {
+    const up = node('UpperArm' + side(s), spine, s * 0.285, 0.43, arm(s).filter(high(-0.24)))
+    const fore = node('Forearm' + side(s), up, 0, -0.25, arm(s).filter(low(-0.24)), -0.25)
+    node('Hand' + side(s), fore, 0, -0.2, [])
+    const thigh = node('Thigh' + side(s), hips, s * 0.115, -0.02, leg(s).filter(high(-0.3)))
+    const shin = node('Shin' + side(s), thigh, 0, -0.325, leg(s).filter((p) => low(-0.3)(p) && high(-0.6)(p)), -0.325)
+    node('Foot' + side(s), shin, 0, -0.275, leg(s).filter(low(-0.6)), -0.6)
+  }
+  return bindHero(model, BONES, mat)
+}

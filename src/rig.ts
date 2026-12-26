@@ -1,10 +1,8 @@
 // 퍼리 캐릭터를 기본 도형으로 조립한다. 부위마다 메시 하나로 합쳐서 드로우콜을 줄인다.
 import * as THREE from 'three'
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
-import { KNIGHT, knightFace, knightParts } from './knight'
 
 export type Zombie = 'raccoon' | 'cat' | 'rabbit' | 'bear'
-export type Species = 'knight' | Zombie
 
 interface Look {
   fur: number
@@ -167,17 +165,16 @@ function buildParts(sp: Zombie): Record<PartName, Piece[]> {
   return { torso, head, armL: arm(-1), armR: arm(1), legL: leg(-1), legR: leg(1), tail }
 }
 
-const cache = new Map<Species, Record<PartName, [THREE.BufferGeometry, THREE.BufferGeometry]>>()
+const cache = new Map<Zombie, Record<PartName, [THREE.BufferGeometry, THREE.BufferGeometry]>>()
 
-function partsFor(sp: Species) {
+function partsFor(sp: Zombie) {
   let c = cache.get(sp)
   if (!c) {
-    const parts = sp === 'knight' ? knightParts() : buildParts(sp)
+    const parts = buildParts(sp)
     c = {} as Record<PartName, [THREE.BufferGeometry, THREE.BufferGeometry]>
     for (const k of Object.keys(parts) as PartName[]) {
-      if (!parts[k].length) continue // 기사는 꼬리가 없다.
       const g = weld(parts[k])
-      c[k] = [g, outlineOf(g, sp === 'knight' ? 0.011 : 0.016)]
+      c[k] = [g, outlineOf(g, 0.016)]
     }
     cache.set(sp, c)
   }
@@ -202,18 +199,10 @@ export interface Rig {
   mat: THREE.MeshToonMaterial
   /** 멀리 있으면 외곽선과 그림자를 꺼서 부담을 줄인다. */
   detail: (on: boolean) => void
-  /** 어깨에서 총을 쥔 손까지의 길이 */
-  grip: number
-  /** 왼손이 총열을 받치도록 왼팔을 안쪽으로 모으는 각도 */
-  cross: number
-  /** 뛸 때 튀고 늘어나는 정도 */
-  bounce: number
-  /** 뼈대가 있는 모델에 관절 회전을 옮긴다. */
-  sync?: (dt: number) => void
 }
 
 /** 발밑이 원점이고 -Z를 바라본다. */
-export function buildRig(sp: Species): Rig {
+export function buildRig(sp: Zombie): Rig {
   const parts = partsFor(sp)
   const mat = toon()
   const meshes: THREE.Mesh[] = []
@@ -221,30 +210,25 @@ export function buildRig(sp: Species): Rig {
   const mk = (k: PartName, parent: THREE.Object3D, x: number, y: number, z: number) => {
     const g = new THREE.Group()
     g.position.set(x, y, z)
-    parent.add(g)
-    if (!parts[k]) return g
     const mesh = new THREE.Mesh(parts[k][0], mat)
     mesh.castShadow = true
     const line = new THREE.Mesh(parts[k][1], outlineMat)
     meshes.push(mesh)
     lines.push(line)
     g.add(mesh, line)
+    parent.add(g)
     return g
   }
   const root = new THREE.Group()
   const body = new THREE.Group()
   root.add(body)
-  const hero = sp === 'knight'
-  const w = hero ? KNIGHT.w : sp === 'bear' ? 0.36 : 0.29
-  const hip = hero ? KNIGHT.hip : 0.12
-  const hipY = hero ? KNIGHT.hipY : 0.77
-  const armY = hero ? KNIGHT.armY : 0.52
-  const torso = mk('torso', body, 0, hero ? KNIGHT.torsoY : 0.74, 0)
-  const head = mk('head', torso, 0, hero ? KNIGHT.headY : 0.62, 0)
-  if (hero) head.scale.setScalar(0.9) // 어깨 너머 시야를 넓힌다.
-  head.add(sp === 'knight'
-    ? new THREE.Mesh(knightFace(), new THREE.MeshBasicMaterial({ vertexColors: true }))
-    : new THREE.Mesh(eyeGeo, new THREE.MeshBasicMaterial({ color: LOOKS[sp].eye })))
+  const w = sp === 'bear' ? 0.36 : 0.29
+  const hip = 0.12
+  const hipY = 0.77
+  const armY = 0.52
+  const torso = mk('torso', body, 0, 0.74, 0)
+  const head = mk('head', torso, 0, 0.62, 0)
+  head.add(new THREE.Mesh(eyeGeo, new THREE.MeshBasicMaterial({ color: LOOKS[sp].eye })))
   const armL = mk('armL', torso, -w, armY, 0)
   return {
     root,
@@ -257,9 +241,6 @@ export function buildRig(sp: Species): Rig {
     legR: mk('legR', body, hip, hipY, 0),
     tail: mk('tail', torso, 0, 0.08, 0.14),
     mat,
-    grip: 0.46,
-    cross: 0.62,
-    bounce: 1,
     detail: (on) => {
       for (const m of meshes) m.castShadow = on
       for (const l of lines) l.visible = on

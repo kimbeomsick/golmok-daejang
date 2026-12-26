@@ -4,7 +4,8 @@ import { DIRECTOR, ENEMIES, GRENADE, UPGRADES, WEAPONS, newMods, xpNeed, type En
 import { Fx } from './fx'
 import { input, pollInput, rumble } from './input'
 import { MUZZLE, buildGuns, buildRig, cyl, furColor, toon, weld, type Rig } from './rig'
-import { MODELS, loadModel } from './model'
+import { buildKnight } from './knight'
+import { MODELS, loadModel, type Hero, type Motion } from './model'
 import { GAS_SPOTS, N, buildWorld, clearPath, flowAt, flowNext, flowTo, mapImage, pickCell, pushOut, rayWorld } from './world'
 
 const $ = (id: string) => document.getElementById(id)!
@@ -44,12 +45,12 @@ resize()
 
 // ---------- 플레이어 ----------
 
-let rig = buildRig('knight')
+let rig = buildKnight()
 const guns = buildGuns()
 for (const g of guns) g.rotation.x = -Math.PI / 2
 
 /** 주인공을 바꾸고 총을 새 손에 쥐여 준다. */
-function useRig(next: Rig) {
+function useRig(next: Hero) {
   scene.remove(rig.root)
   rig = next
   scene.add(rig.root)
@@ -66,6 +67,8 @@ const player = {
   bloom: 0, kickT: 0, kicked: false, recoil: 0, step: 0, raise: 0, hurtT: 0, queued: 0, dead: false,
   punch: 0, throwT: 0,
 }
+const STILL: Motion = { speed: 0, dir: 0, turn: 0, aim: 0, kick: 0 }
+let motion = STILL
 let run: RunState
 const magSize = (w: number) => Math.round(WEAPONS[w].mag * run.mods.mag)
 /** 예비 탄약을 쓰지 않고 모든 총의 탄창을 채운다. */
@@ -81,7 +84,6 @@ function newRun() {
   player.vel.set(0, 0, 0)
   rig.body.rotation.set(0, 0, 0)
   rig.body.position.set(0, 0, 0)
-  rig.body.scale.setScalar(1)
 }
 
 // ---------- 적, 아이템, 가스통 ----------
@@ -320,7 +322,7 @@ addEventListener('blur', () => state === 'play' && setState('pause'))
 
 // ---------- 캐릭터 선택 ----------
 
-const CHARS: { name: string; desc: string; load: () => Promise<Rig> }[] = [
+const CHARS: { name: string; desc: string; load: () => Promise<Hero> }[] = [
   { name: '갑옷 기사', desc: '눈빛만 새어 나오는 철갑 덩어리', load: async () => knight },
   { name: '레이븐', desc: '폐허에서 돌아온 군인', load: () => loadModel(MODELS.raven) },
   { name: '코델리아', desc: '보라색 옷을 입은 마녀', load: () => loadModel(MODELS.cordelia) },
@@ -328,7 +330,7 @@ const CHARS: { name: string; desc: string; load: () => Promise<Rig> }[] = [
   { name: '고스 엘프', desc: '망사 스타킹을 신은 엘프', load: () => loadModel(MODELS.goth) },
 ]
 const knight = rig
-const loaded: (Promise<Rig> | undefined)[] = []
+const loaded: (Promise<Hero> | undefined)[] = []
 let charSel = 0
 let charReady = true
 let selectAt = 0
@@ -457,7 +459,7 @@ function gameOver() {
     localStorage.setItem(bestKey(), JSON.stringify(best))
     showBest()
   }
-  $('overt').textContent = record ? '신기록!' : '골목에서 쓰러졌다'
+  $('overt').textContent = record ? '신기록!' : player.dead ? '골목에서 쓰러졌다' : '여기까지'
   $('stats').textContent = ''
   const lines = [`${score.toLocaleString()}점, ${clockText(elapsed)} 생존, 레벨 ${level}, 난이도 x${pace}`, `처치 ${kills}, 헤드샷 ${heads}, 최고 콤보 ${bestCombo}`]
   if (!record) lines.push(`최고 기록까지 ${(best.score - score).toLocaleString()}점`)
@@ -474,6 +476,7 @@ function lose() {
 }
 
 $('start').onclick = $('change').onclick = openSelect
+$('quit').addEventListener('click', gameOver)
 $('again').onclick = startGame
 $('go').onclick = confirmChar
 $('resume').onclick = () => setState('play')
@@ -900,6 +903,7 @@ function updateGems(dt: number) {
 function updatePlayer(dt: number, real: number) {
   const p = player
   if (p.dead) {
+    motion = STILL
     rig.body.rotation.x = damp(rig.body.rotation.x, Math.PI / 2, 5, dt)
     rig.body.position.y = damp(rig.body.position.y, 0.15, 5, dt)
     return
@@ -998,43 +1002,47 @@ function updatePlayer(dt: number, real: number) {
 
   // 자세
   const sp = Math.hypot(p.vel.x, p.vel.z)
+  const oldFace = p.face
   if (!busy) {
     const want = aiming ? p.yaw : sp > 0.4 ? Math.atan2(-p.vel.x, -p.vel.z) : p.face
     p.face += angleTo(p.face, want) * (1 - Math.exp(-(aiming ? 22 : 11) * dt))
   }
   p.step += sp * dt * 2.5
-  const swing = Math.sin(p.step) * Math.min(1, sp / 3) * 0.85
   rig.root.position.copy(p.pos)
   rig.root.rotation.y = p.face
-  rig.body.position.y = Math.abs(Math.cos(p.step)) * Math.min(0.11, sp * 0.022) * rig.bounce
-  // 발을 디딜 때 납작해지고 떠오를 때 늘어난다.
-  const stretch = 1 + rig.bounce * ((Math.abs(Math.cos(p.step)) - 0.5) * Math.min(0.13, sp * 0.026) - p.recoil * 0.035 + Math.sin(clock * 2.4) * 0.008)
-  rig.body.scale.set(1 / Math.sqrt(stretch), stretch, 1 / Math.sqrt(stretch))
-  rig.body.rotation.x = sprint ? -0.2 : 0
-  rig.legL.rotation.x = swing
-  rig.legR.rotation.x = -swing
-  const breathe = Math.sin(clock * 2.4) * 0.02
-  rig.torso.rotation.set(breathe - p.recoil * -0.08, 0, 0)
-  rig.head.rotation.set(aiming ? p.pitch * 0.6 : 0, aiming ? 0 : clamp(angleTo(p.face, p.yaw), -0.8, 0.8), 0)
-  rig.tail.rotation.set(Math.sin(clock * 3) * 0.12 + sp * 0.04, Math.sin(clock * 2.1 + p.step * 0.5) * (0.25 + sp * 0.05), 0)
+  const kick = busy ? Math.sin(Math.min(1, (1 - p.kickT / 0.5) * 1.5) * Math.PI) : 0
+  motion = {
+    speed: sp,
+    dir: sp > 0.3 ? angleTo(p.face, Math.atan2(-p.vel.x, -p.vel.z)) : 0,
+    turn: dt > 0 ? angleTo(oldFace, p.face) / dt : 0,
+    aim: aiming ? 1 : 0,
+    kick,
+  }
+  rig.body.position.y = kick * 0.12
+
+  // 상체. 목표 자세를 정하고 부드럽게 따라가게 한다. 다리와 허리는 rig.sync가 움직인다.
   const rel = p.reload > 0 ? Math.sin((1 - p.reload / p.reloadMax) * Math.PI) : 0
-  const lift = aiming ? Math.PI / 2 + p.pitch : 0.75 + swing * 0.2
-  const armX = damp(rig.armR.rotation.x, lift + p.recoil * 0.14 - rel * 0.55 - p.raise * 0.8, 24, dt)
-  rig.armR.rotation.set(armX, 0, -0.12)
-  rig.armL.rotation.set(armX - rel * 0.5 + (p.weapon === 0 ? 0 : 0.1), 0, rig.cross + rel * 0.35)
+  const lift = (aiming ? Math.PI / 2 + p.pitch : 0.75 + Math.min(0.25, sp * 0.045) + Math.sin(p.step * 2) * Math.min(0.05, sp * 0.012)) + p.recoil * 0.14 - rel * 0.55 - p.raise * 0.8
+  const armL: [number, number] = [lift - rel * 0.5 + (p.weapon === 0 ? 0 : 0.1), rig.cross + rel * 0.35]
+  let bow = p.recoil * 0.08
   if (p.throwT > 0) {
     const t = 1 - p.throwT / 0.4
-    rig.armL.rotation.set(lerp(3.4, 0.5, t), 0, 0.1)
-    rig.torso.rotation.x = lerp(0.25, -0.25, t)
+    armL[0] = lerp(3.4, 0.5, t)
+    armL[1] = 0.1
+    bow = lerp(0.25, -0.25, t)
   }
   if (busy) {
-    const t = 1 - p.kickT / 0.5
-    const k = Math.sin(Math.min(1, t * 1.5) * Math.PI)
-    rig.legR.rotation.x = k * 1.75
-    rig.torso.rotation.x = k * 0.45
-    rig.body.position.y = k * 0.18
-    rig.armL.rotation.set(-k * 0.8, 0, -k)
+    armL[0] = -kick * 0.8
+    armL[1] = -kick
+    bow = kick * 0.35
   }
+  const ease = (g: THREE.Object3D, x: number, y: number, z: number, k: number) => g.rotation.set(damp(g.rotation.x, x, k, dt), damp(g.rotation.y, y, k, dt), damp(g.rotation.z, z, k, dt))
+  const quick = aiming || busy || p.throwT > 0 ? 26 : 12
+  ease(rig.torso, bow, 0, 0, 18)
+  ease(rig.head, aiming ? p.pitch * 0.6 : 0, aiming ? 0 : clamp(angleTo(p.face, p.yaw), -0.8, 0.8), 0, 14)
+  ease(rig.armR, lift, 0, -0.12, quick)
+  ease(rig.armL, armL[0], 0, armL[1], quick)
+  rig.tail.rotation.set(Math.sin(clock * 3) * 0.12 + sp * 0.04, Math.sin(clock * 2.1 + p.step * 0.5) * (0.25 + sp * 0.05), 0)
   guns.forEach((g, i) => {
     g.visible = i === p.weapon
     g.position.y = -rig.grip + p.recoil * 0.13 // 반동으로 총이 뒤로 밀린다.
@@ -1418,6 +1426,7 @@ function tick(real: number) {
     else if (input.pause) setState('title')
   } else if (state === 'pause') {
     if (input.confirm || input.pause) setState('play')
+    else if (input.grenade) gameOver()
   } else if (state === 'cards') {
     if (input.nav) {
       selectCard((cardSel + input.nav + 3) % 3)
@@ -1445,12 +1454,14 @@ function tick(real: number) {
       rig.root.position.copy(player.pos)
       rig.root.rotation.y = Math.PI + 0.45
       rig.tail.rotation.y = Math.sin(clock * 2.4) * 0.4
-      rig.torso.rotation.x = Math.sin(clock * 2) * 0.02
+      rig.torso.rotation.set(0, 0, 0)
+      rig.head.rotation.set(0, 0, 0)
+      motion = STILL
       rig.armR.rotation.set(1, 0, -0.12)
       rig.armL.rotation.set(1, 0, rig.cross)
       guns.forEach((g, i) => (g.visible = i === 1))
     }
-    rig.sync?.(dt)
+    rig.sync(dt, motion)
     updateCamera(real)
     updateBars()
     fx.update(dt, real, camera)
