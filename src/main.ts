@@ -778,6 +778,59 @@ const beacon = new THREE.Mesh(
 beacon.visible = false
 scene.add(beacon)
 
+// 지금 서 있는 곳에서 상점까지 가는 길. 바닥 화살표, 화면 위 화살표, 지도에 함께 쓴다.
+const shopFlow = flowTo([[0, 2], [0, -2]])
+let route: THREE.Vector3[] = []
+const WAY_MAX = 14
+const wayShape = new THREE.Shape([[0, 0.42], [0.42, -0.08], [0.42, -0.4], [0, 0.1], [-0.42, -0.4], [-0.42, -0.08]].map(([x, y]) => new THREE.Vector2(x, y)))
+const wayMesh = new THREE.InstancedMesh(new THREE.ShapeGeometry(wayShape).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd23a, transparent: true, opacity: 0.85, depthWrite: false, fog: false }), WAY_MAX)
+wayMesh.frustumCulled = false
+wayMesh.count = 0
+scene.add(wayMesh)
+function updateRoute() {
+  route = []
+  wayMesh.count = 0
+  $('way').hidden = !rest || inShop
+  if (!rest || inShop) return
+  const cells: THREE.Vector3[] = []
+  let at = player.pos
+  for (let i = 0; i < 200 && flowAt(shopFlow, at.x, at.z) > 0; i++) {
+    const next = V()
+    flowNext(shopFlow, at.x, at.z, next)
+    cells.push(next)
+    at = next
+  }
+  // 바로 보이는 데까지는 칸을 따라 꺾지 않고 곧장 간다.
+  let skip = 0
+  const wide = (to: THREE.Vector3) => {
+    const side = tmp.set(to.z - player.pos.z, 0, player.pos.x - to.x).normalize().multiplyScalar(0.6) // 몸이 모서리에 걸리지 않을 너비
+    return [-1, 1].every((k) => clearPath(player.pos.x + side.x * k, player.pos.z + side.z * k, to.x + side.x * k, to.z + side.z * k))
+  }
+  while (skip + 1 < Math.min(cells.length, 8) && wide(cells[skip + 1])) skip++
+  route = [player.pos.clone().setY(0), ...cells.slice(skip)]
+  const m = new THREE.Matrix4()
+  const q = new THREE.Quaternion()
+  let total = 0
+  let want = 1.3 + ((clock * 2) % 1.6) // 화살표가 가는 쪽으로 흐른다.
+  let n = 0
+  for (let i = 1; i < route.length; i++) {
+    const [a, b] = [route[i - 1], route[i]]
+    const len = a.distanceTo(b)
+    for (; n < WAY_MAX && want < total + len; want += 1.6) {
+      q.setFromAxisAngle(tmp2.set(0, 1, 0), Math.atan2(a.x - b.x, a.z - b.z))
+      wayMesh.setMatrixAt(n++, m.compose(tmp.copy(a).lerp(b, (want - total) / len).setY(0.09), q, tmp2.set(1, 1, 1)))
+    }
+    total += len
+  }
+  wayMesh.count = n
+  wayMesh.instanceMatrix.needsUpdate = true
+  // 화면 위 화살표는 길을 따라 처음 꺾이는 곳을 가리킨다.
+  const to = route[1] ?? V()
+  const turn = angleTo(player.yaw, Math.atan2(player.pos.x - to.x, player.pos.z - to.z))
+  $('wayarrow').style.transform = `rotate(${-turn}rad)`
+  $('waytext').textContent = `상점 ${Math.max(1, Math.round(total))}m`
+}
+
 /** 두목이 쓰러져 웨이브가 끝났다. */
 function startRest() {
   rest = true
@@ -2293,7 +2346,17 @@ function drawMap() {
   }
   for (const p of pickups) dot(p.pos.x, p.pos.z, 1, '#7df0a0')
   for (const e of enemies) if (!e.dead) dot(e.pos.x, e.pos.z, isBoss(e) ? 2.4 : 1, '#ff5a4a')
-  if (rest) dot(0, 0, 3, '#ffd23a')
+  if (rest) {
+    c.strokeStyle = '#ffd23a'
+    c.lineWidth = 1
+    c.beginPath()
+    for (const p of route) c.lineTo(p.x, p.z)
+    c.stroke()
+    // 지도 밖에 있으면 가장자리에 붙여 방향만 보여 준다.
+    const far = Math.hypot(player.pos.x, player.pos.z)
+    const k = Math.min(1, 30 / (far || 1))
+    dot(player.pos.x * (1 - k), player.pos.z * (1 - k), 3, '#ffd23a')
+  }
   c.setTransform(1, 0, 0, 1, 90, 90)
   c.fillStyle = '#ffd23a'
   c.beginPath()
@@ -2306,6 +2369,7 @@ function drawMap() {
 $('weps').append(...WEAPONS.map((w, i) => Object.assign(document.createElement('span'), { textContent: `${i + 1} ${w.name}` })))
 function updateHud(real: number) {
   updateBossHud()
+  updateRoute()
   const p = player
   const i = p.weapon
   const gap = 5 + (run.guns[i].spread * (p.aim > 0.6 ? 1 : 2.6) + p.bloom * 0.03) * 420
