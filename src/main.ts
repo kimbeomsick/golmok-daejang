@@ -293,6 +293,7 @@ function updateBars() {
 }
 
 const isBoss = (e: Enemy) => e.type.key === 'boss' || e.type.key === 'king'
+const bossAlive = () => enemies.some((e) => isBoss(e) && !e.dead)
 let bossHtml = ''
 function updateBossHud() {
   const html = enemies
@@ -1079,7 +1080,7 @@ function killEnemy(e: Enemy, dir: THREE.Vector3, kind: string) {
   if (run.mods.leech) run.hp = Math.min(run.maxHp, run.hp + run.mods.leech)
   if (!winning()) dropLoot(e.pos)
   if (e.type.key === 'king' && !player.dead) win(e.pos)
-  else if (isBoss(e) && !player.dead && !rest && !winning() && !enemies.some((o) => isBoss(o) && !o.dead)) startRest()
+  else if (isBoss(e) && !player.dead && !rest && !winning() && !bossAlive()) startRest()
   questHit(kind)
   if (kind === 'head' && run.mods.boom) explode(tmp.copy(e.pos).setY(1).clone(), 2.6, 45 * run.mods.boom, false)
 }
@@ -1936,8 +1937,9 @@ function updateDirector(dt: number) {
     for (const g of gas) g.live = g.mesh.visible = true
     run.grenades = Math.min(GRENADE.max, run.grenades + 1)
   }
+  // 두목은 한 번에 하나만 나온다. 살아 있는 동안에는 다음 두목까지의 시간이 멈춘다.
   // 골목대장이 나온 뒤로는 다른 두목이 나오지 않는다. 무한 모드에서는 다시 나온다.
-  if ((endless || bossN < DIRECTOR.kingAt) && (bossT -= dt * pace) <= 0) {
+  if (!bossAlive() && (endless || bossN < DIRECTOR.kingAt) && (bossT -= dt * pace) <= 0) {
     bossT = DIRECTOR.bossEvery
     const king = ++bossN === DIRECTOR.kingAt
     spawn(king ? 'king' : 'boss')
@@ -2040,7 +2042,7 @@ function updateHud(real: number) {
   $('hpb').style.background = run.hp < run.maxHp * 0.35 ? '#ff5a4a' : '#59d98a'
   $('time').textContent = clockText(elapsed)
 const left = clockText(Math.ceil((bossT + (DIRECTOR.kingAt - 1 - bossN) * DIRECTOR.bossEvery) / pace))
-  $('goal').textContent = inShop ? '' : rest ? `떡볶이 포차가 열렸다. 건너뛰려면 ${input.device === 'pad' ? 'Back' : 'N'}` : won && !endless ? '' : `웨이브 ${wave}, ${endless ? '무한 모드' : bossN >= DIRECTOR.kingAt ? '골목대장을 쓰러뜨려라' : `골목대장까지 ${left}`}`
+  $('goal').textContent = inShop ? '' : rest ? `떡볶이 포차가 열렸다. 건너뛰려면 ${input.device === 'pad' ? 'Back' : 'N'}` : won && !endless ? '' : `웨이브 ${wave}, ${bossAlive() ? `${!endless && bossN >= DIRECTOR.kingAt ? '골목대장' : '두목'}을 쓰러뜨려라` : endless ? '무한 모드' : `골목대장까지 ${left}`}`
   $('cash').textContent = wonText(run.cash)
   $('map').style.display = $('cross').style.display = inShop ? 'none' : ''
   $('xpb').style.width = `${clamp(xp / xpNeed(level), 0, 1) * 100}%`
