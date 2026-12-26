@@ -1,0 +1,6 @@
+node_modules
+dist
+.DS_Store
+# 원본 모델은 용량이 커서 올리지 않는다. 게임은 public/models의 변환본을 쓴다.
+charector model/
+.omc/
