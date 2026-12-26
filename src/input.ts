@@ -31,6 +31,7 @@ const keys = new Set<string>()
 const pressed = new Set<string>()
 const mouse = new Set<number>()
 let mousePressed = false
+let middlePressed = false
 let mdx = 0
 let mdy = 0
 let wheel = 0
@@ -48,6 +49,10 @@ addEventListener('mousedown', (e) => {
   if (!(e.target instanceof HTMLCanvasElement)) return // 메뉴 클릭이 발사로 이어지지 않게 한다.
   mouse.add(e.button)
   if (e.button === 0) mousePressed = true
+  if (e.button === 1) {
+    e.preventDefault() // 브라우저의 자동 스크롤을 막는다.
+    middlePressed = true
+  }
 })
 addEventListener('mouseup', (e) => mouse.delete(e.button))
 addEventListener('contextmenu', (e) => e.preventDefault())
@@ -77,7 +82,7 @@ export function pollInput(dt: number) {
   input.sprint = keys.has('ShiftLeft')
   input.reload = pressed.has('KeyR')
   input.kick = pressed.has('KeyF')
-  input.grenade = pressed.has('KeyG')
+  input.grenade = pressed.has('KeyG') || middlePressed
   input.turn = pressed.has('KeyQ')
   input.pause = pressed.has('KeyP') || pressed.has('Escape')
   input.confirm = pressed.has('Enter') || pressed.has('Space')
@@ -123,7 +128,7 @@ export function pollInput(dt: number) {
   }
 
   pressed.clear()
-  mousePressed = false
+  mousePressed = middlePressed = false
   mdx = mdy = wheel = 0
 }
 
