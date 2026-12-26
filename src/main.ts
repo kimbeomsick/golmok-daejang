@@ -1922,6 +1922,8 @@ function updateItems(dt: number) {
 function updateDirector(dt: number) {
   if (player.dead || rest || winning()) return
   elapsed += dt
+  // 두목이 살아 있으면 좀비도, 좀비 떼도, 다음 두목도 나오지 않는다. 두목을 살려 두고 잡몹만 잡아 강해지는 것을 막는다.
+  if (bossAlive()) return
   const min = stage()
   const alive = enemies.filter((e) => !e.dead).length
   spawnT -= dt
@@ -1937,9 +1939,8 @@ function updateDirector(dt: number) {
     for (const g of gas) g.live = g.mesh.visible = true
     run.grenades = Math.min(GRENADE.max, run.grenades + 1)
   }
-  // 두목은 한 번에 하나만 나온다. 살아 있는 동안에는 다음 두목까지의 시간이 멈춘다.
   // 골목대장이 나온 뒤로는 다른 두목이 나오지 않는다. 무한 모드에서는 다시 나온다.
-  if (!bossAlive() && (endless || bossN < DIRECTOR.kingAt) && (bossT -= dt * pace) <= 0) {
+  if ((endless || bossN < DIRECTOR.kingAt) && (bossT -= dt * pace) <= 0) {
     bossT = DIRECTOR.bossEvery
     const king = ++bossN === DIRECTOR.kingAt
     spawn(king ? 'king' : 'boss')
