@@ -108,10 +108,6 @@ export const sfx = {
     tone(f * 1.5, f * 1.5, 0.18, 0.22, 'triangle', 0.06)
   },
   whoosh: () => noise(0.18, 900, 0.4, 'bandpass'),
-  kick() {
-    tone(150, 30, 0.28, 1.1, 'sine')
-    noise(0.14, 2200, 0.8)
-  },
   boom() {
     noise(0.9, 2200, 1.4)
     tone(90, 22, 0.8, 1.3, 'sine')

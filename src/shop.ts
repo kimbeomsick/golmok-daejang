@@ -12,16 +12,19 @@ export const [KNIGHT, RAVEN, CORDELIA, SUNNY, GOTH] = [0, 1, 2, 3, 4]
 export const STAND_IN = [CORDELIA, KNIGHT, SUNNY, GOTH, RAVEN]
 
 export interface Goods {
+  icon: string
   name: string
   desc: string
   price: number
+  gun?: number // 무기 번호
+  keep?: boolean // 판이 끝날 때까지 남아서 레벨로 센다
   /** 살 수 없는 이유 */
   off?: (s: RunState) => string | false
   buy: (s: RunState) => void
 }
 
 const gun = (i: number, desc: string, price: number): Goods => ({
-  name: WEAPONS[i].name, desc: `${desc} ${i + 1}번 키로 든다`, price,
+  icon: '무기', gun: i, name: WEAPONS[i].name, desc, price,
   off: (s) => s.owned[i] && '이미 샀다',
   buy: (s) => (s.owned[i] = true),
 })
@@ -29,8 +32,8 @@ const full = (s: RunState) => s.hp >= s.maxHp && '체력이 가득하다'
 
 const GOODS: Record<number, Goods[]> = {
   [KNIGHT]: [
-    { name: '겹겹이 내복', desc: '받는 피해 -15%', price: 45000, buy: (s) => (s.mods.armor *= 0.85) },
-    { name: '든든한 갑옷 안감', desc: '최대 체력 +25', price: 35000, buy: (s) => { s.maxHp += 25; s.hp += 25 } },
+    { icon: '방어', keep: true, name: '겹겹이 내복', desc: '받는 피해 -15%', price: 45000, buy: (s) => (s.mods.armor *= 0.85) },
+    { icon: '체력', keep: true, name: '든든한 갑옷 안감', desc: '최대 체력 +25', price: 35000, buy: (s) => { s.maxHp += 25; s.hp += 25 } },
   ],
   [RAVEN]: [
     gun(1, '빠르게 이어 쏜다.', 30000),
@@ -39,18 +42,18 @@ const GOODS: Record<number, Goods[]> = {
     gun(4, '가까운 좀비를 한꺼번에 태운다.', 80000),
     gun(5, '날아가 닿는 곳에서 터진다.', 90000),
     {
-      name: '탄약 상자', desc: '모든 예비 탄약을 가득 채운다', price: 15000,
+      icon: '탄약', name: '탄약 상자', desc: '모든 예비 탄약을 가득 채운다', price: 15000,
       off: (s) => WEAPONS.every((w, i) => !s.owned[i] || s.reserve[i] >= w.maxReserve) && '탄약이 가득하다',
       buy: (s) => WEAPONS.forEach((w, i) => (s.reserve[i] = w.maxReserve)),
     },
   ],
   [SUNNY]: [
-    { name: '떡볶이 한 접시', desc: '체력 +40', price: 10000, off: full, buy: (s) => (s.hp = Math.min(s.maxHp, s.hp + 40)) },
-    { name: '모둠 어묵 한 솥', desc: '체력 전부 회복', price: 22000, off: full, buy: (s) => (s.hp = s.maxHp) },
+    { icon: '회복', name: '떡볶이 한 접시', desc: '체력 +40', price: 10000, off: full, buy: (s) => (s.hp = Math.min(s.maxHp, s.hp + 40)) },
+    { icon: '회복', name: '모둠 어묵 한 솥', desc: '체력 전부 회복', price: 22000, off: full, buy: (s) => (s.hp = s.maxHp) },
   ],
   [GOTH]: [
-    { name: '수류탄', desc: '수류탄 +1', price: 8000, off: (s) => s.grenades >= GRENADE.max && '더 못 든다', buy: (s) => (s.grenades += 1) },
-    { name: '엄마의 부름', desc: '쓰러지면 체력 절반으로 한 번 일어난다', price: 70000, off: (s) => !!s.mods.revive && '이미 있다', buy: (s) => (s.mods.revive = 1) },
+    { icon: '폭탄', name: '수류탄', desc: '수류탄 +1', price: 8000, off: (s) => s.grenades >= GRENADE.max && '더 못 든다', buy: (s) => (s.grenades += 1) },
+    { icon: '부활', keep: true, name: '엄마의 부름', desc: '쓰러지면 체력 절반으로 한 번 일어난다', price: 70000, off: (s) => !!s.mods.revive && '이미 있다', buy: (s) => (s.mods.revive = 1) },
   ],
 }
 
@@ -62,11 +65,10 @@ export function goodsOf(role: number, s: RunState, stock: Upgrade[]): Goods[] {
   if (role !== CORDELIA) return GOODS[role]
   const price = Math.round((30000 * 1.25 ** s.bought) / 1000) * 1000 // 살수록 비싸진다.
   return stock.map((u) => ({
-    name: u.name, desc: u.desc, price,
+    icon: u.icon, name: u.name, desc: u.desc, price, keep: true,
     off: () => !stock.includes(u) && '다 팔렸다',
     buy: () => {
       u.apply(s)
-      s.picks.push(u.name)
       s.bought++
       stock.splice(stock.indexOf(u), 1)
     },
@@ -120,7 +122,7 @@ export const VOICES: Voice[] = [
       [SUNNY]: '써니, 네 떡볶이가 내 물약보다 독하다는 소문이 있어.',
       [GOTH]: '우리 옷 취향이 비슷하네. 검은색은 언제나 옳지.',
     },
-    chat: ['이 모자 안에는 간식이 들어 있어. 마법보다 중요해.', '저주랑 축복은 포장지만 달라.', '골목대장은 덩치만 커. 비틀거릴 때 걷어차 봐.'],
+    chat: ['이 모자 안에는 간식이 들어 있어. 마법보다 중요해.', '저주랑 축복은 포장지만 달라.', '골목대장은 덩치만 커. 덤벼들 때 옆으로 굴러 봐.'],
     sell: '마음이 끌리는 카드를 골라 봐. 카드도 너를 고를 거야.',
     more: '더 묻고 싶은 게 있니?',
     thanks: '좋은 거래야. 부작용은 내일 알려 줄게.',
