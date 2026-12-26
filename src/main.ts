@@ -1,9 +1,11 @@
 import * as THREE from 'three'
 import { sfx, unlockAudio } from './audio'
-import { DIRECTOR, ENEMIES, GRENADE, UPGRADES, WEAPONS, newMods, xpNeed, type EnemyType, type RunState } from './data'
+import { DIRECTOR, ENEMIES, GRENADE, QUESTS, ROCKET, TORCH, UPGRADES, WEAPONS, newMods, xpNeed, type EnemyType, type RunState } from './data'
 import { Fx } from './fx'
 import { input, pollInput, rumble } from './input'
-import { MUZZLE, buildGuns, buildRig, cyl, furColor, toon, weld, type Rig } from './rig'
+import { FILTERS, RES, Retro } from './retro'
+import { CORDELIA, GOTH, KNIGHT, RAVEN, ROOM, STALLS, STAND_IN, SUNNY, VOICES, buildRoom, goodsOf, nameSign, rollStock, won as wonText } from './shop'
+import { MUZZLE, buildGuns, buildRig, cone, cyl, furColor, toon, weld, type Rig } from './rig'
 import { buildKnight } from './knight'
 import { MODELS, loadModel, type Hero, type Motion } from './model'
 import { GAS_SPOTS, N, buildWorld, clearPath, flowAt, flowNext, flowTo, mapImage, pickCell, pushOut, rayWorld } from './world'
@@ -24,24 +26,51 @@ const scene = new THREE.Scene()
 scene.background = new THREE.Color(0x232a4d)
 scene.fog = new THREE.Fog(0x232a4d, 14, 52)
 const camera = new THREE.PerspectiveCamera(65, 1, 0.08, 90)
-scene.add(new THREE.HemisphereLight(0x93a4e8, 0x4a3a44, 1.5))
+const hemi = new THREE.HemisphereLight(0x93a4e8, 0x4a3a44, 1.5)
+scene.add(hemi)
 const moon = new THREE.DirectionalLight(0xb9c8ff, 1.9)
 moon.castShadow = true
 moon.shadow.mapSize.set(1536, 1536)
 Object.assign(moon.shadow.camera, { left: -17, right: 17, top: 17, bottom: -17, near: 1, far: 60 })
 moon.shadow.normalBias = 0.04
 scene.add(moon, moon.target)
+
+/** 0은 밤, 1은 클리어한 뒤의 아침 */
+let dawn = 0
+function setDawn(k: number) {
+  if (k === dawn) return
+  dawn = k
+  const mix = (c: THREE.Color, night: number, day: number) => c.set(night).lerp(new THREE.Color(day), k)
+  mix(scene.background as THREE.Color, 0x232a4d, 0xf6a978)
+  mix(scene.fog!.color, 0x232a4d, 0xf6a978)
+  mix(hemi.color, 0x93a4e8, 0xffd9c0)
+  mix(moon.color, 0xb9c8ff, 0xffc890)
+  moon.intensity = 1.9 + k * 1.3
+}
 const { cartLight, updateLamps } = buildWorld(scene)
 const fx = new Fx(scene, $('fx'))
 
+const retro = new Retro(renderer)
 function resize() {
   renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
   renderer.setSize(innerWidth, innerHeight)
   camera.aspect = innerWidth / innerHeight
   camera.updateProjectionMatrix()
+  retro.resize()
 }
 addEventListener('resize', resize)
-resize()
+function setLook(res: number, filter: number) {
+  retro.res = res % RES.length
+  retro.filter = filter % FILTERS.length
+  localStorage.setItem('alley-look', JSON.stringify([retro.res, retro.filter]))
+  document.querySelectorAll('.look .res').forEach((b) => (b.textContent = `해상도 ${RES[retro.res].name} (V / LB)`))
+  document.querySelectorAll('.look .filter').forEach((b) => (b.textContent = `필터 ${FILTERS[retro.filter]} (B / RB)`))
+  resize()
+}
+document.querySelectorAll<HTMLElement>('.look .res').forEach((b) => (b.onclick = () => setLook(retro.res + 1, retro.filter)))
+document.querySelectorAll<HTMLElement>('.look .filter').forEach((b) => (b.onclick = () => setLook(retro.res, retro.filter + 1)))
+const [res0, filter0] = JSON.parse(localStorage.getItem('alley-look') ?? '[0,0]')
+setLook(res0, filter0)
 
 // ---------- 플레이어 ----------
 
@@ -65,7 +94,7 @@ const player = {
   pos: V(0, 0, 3.4), vel: V(), yaw: 0, pitch: 0, face: 0, turnLeft: 0,
   aim: 0, weapon: 0, cool: 0, reload: 0, reloadMax: 1, mag: [0, 0, 0],
   bloom: 0, kickT: 0, kicked: false, recoil: 0, step: 0, raise: 0, hurtT: 0, queued: 0, dead: false,
-  punch: 0, throwT: 0,
+  punch: 0, throwT: 0, safeT: 0,
 }
 const STILL: Motion = { speed: 0, dir: 0, turn: 0, aim: 0, kick: 0 }
 let motion = STILL
@@ -78,8 +107,8 @@ function refillMags() {
 }
 
 function newRun() {
-  run = { mods: newMods(), maxHp: 100, hp: 100, skills: { orbit: 0, zap: 0, pulse: 0 }, reserve: WEAPONS.map((w) => w.reserve), grenades: GRENADE.start }
-  Object.assign(player, { yaw: 0, pitch: 0, face: 0, turnLeft: 0, weapon: 0, cool: 0, reload: 0, kickT: 0, bloom: 0, recoil: 0, punch: 0, throwT: 0, dead: false, mag: WEAPONS.map((w) => w.mag) })
+  run = { mods: newMods(), maxHp: 100, hp: 100, skills: { orbit: 0, zap: 0, pulse: 0, trail: 0 }, owned: WEAPONS.map((_, i) => i < 3), cash: 0, bought: 0, quest: null, reserve: WEAPONS.map((w) => w.reserve), grenades: GRENADE.start }
+  Object.assign(player, { yaw: 0, pitch: 0, face: 0, turnLeft: 0, weapon: 0, cool: 0, reload: 0, kickT: 0, bloom: 0, recoil: 0, punch: 0, throwT: 0, safeT: 0, dead: false, mag: WEAPONS.map((w) => w.mag) })
   player.pos.set(0, 0, 3.4)
   player.vel.set(0, 0, 0)
   rig.body.rotation.set(0, 0, 0)
@@ -94,11 +123,13 @@ interface Enemy {
   hp: number; maxHp: number; yaw: number; stagger: number; hurt: number; flash: number
   windup: number; cool: number; step: number; dead: number; spin: number
   rise: number; orbitT: number
-  flinch: number; twist: number; tilt: number
+  flinch: number; twist: number; tilt: number; slow: number
 }
-interface Nade { mesh: THREE.Mesh; pos: THREE.Vector3; vel: THREE.Vector3; fuse: number }
+interface Nade { mesh: THREE.Mesh; pos: THREE.Vector3; vel: THREE.Vector3; fuse: number; dmg?: number } // dmg가 있으면 닿는 순간 터지는 폭죽이다.
 interface Shot { mesh: THREE.Mesh; pos: THREE.Vector3; vel: THREE.Vector3; dmg: number; life: number }
-interface Pickup { mesh: THREE.Mesh; pos: THREE.Vector3; kind: number; life: number } // kind 0–2는 탄약, 3은 회복, 4는 수류탄, 5는 장전 속도, 6은 탄창 크기
+interface Pickup { mesh: THREE.Mesh; pos: THREE.Vector3; kind: number; life: number } // kind 0–2는 탄약, 3은 회복, 4는 수류탄, 5는 장전 속도, 6은 탄창 크기, 7–9는 새 무기의 탄약
+/** 탄약 아이템이면 무기 번호, 아니면 -1 */
+const ammoOf = (kind: number) => (kind < 3 ? kind : kind > 6 ? kind - 4 : -1)
 
 let enemies: Enemy[] = []
 let shots: Shot[] = []
@@ -147,7 +178,22 @@ pickGeos.push(
     { g: new THREE.BoxGeometry(0.18, 0.05, 0.24), c: 0xffffff, p: [0, -0.18, 0] },
     { g: cyl(0.04, 0.05, 0.14, 7), c: 0xffd23a, p: [0, 0.24, 0] },
   ]),
+  // 사냥총 탄약, 부탄가스, 폭죽
+  weld([-0.1, 0, 0.1].map((x) => ({ g: cyl(0.035, 0.045, 0.34, 7), c: 0xe8b84a, p: [x, 0, 0] as [number, number, number] }))),
+  weld([
+    { g: cyl(0.11, 0.11, 0.34, 10), c: 0xe0402a },
+    { g: cyl(0.113, 0.113, 0.09, 10), c: 0xfff3d8 },
+    { g: cyl(0.04, 0.06, 0.06, 8), c: 0xd8b23a, p: [0, 0.2, 0] },
+  ]),
+  weld([-0.09, 0.09].flatMap((x, i) => [
+    { g: cyl(0.06, 0.06, 0.3, 8), c: i ? 0x4ab8ff : 0xd8402f, p: [x, 0, 0] as [number, number, number] },
+    { g: cone(0.08, 0.14, 8), c: 0xffd23a, p: [x, 0.21, 0] as [number, number, number] },
+  ])),
 )
+const rocketGeo = weld([
+  { g: cyl(0.06, 0.06, 0.3, 8), c: 0xd8402f, r: [Math.PI / 2, 0, 0] },
+  { g: cone(0.08, 0.14, 8), c: 0xffd23a, p: [0, 0, 0.21], r: [Math.PI / 2, 0, 0] },
+])
 const BLOOD = 0x6e0f18
 const pickMat = new THREE.MeshBasicMaterial({ vertexColors: true })
 // 토끼 좀비가 뱉는 독 덩어리
@@ -172,30 +218,48 @@ function spawn(key: string) {
   const hp = type.hp * DIRECTOR.hp(stage())
   const r = buildRig(type.species)
   r.root.scale.setScalar(type.scale)
+  if (key === 'king') {
+    const crown = new THREE.Mesh(crownGeo, pickMat)
+    crown.position.set(0, 0.47, 0)
+    r.head.add(crown)
+  }
   scene.add(r.root)
   enemies.push({
     type, rig: r, pos: V(sx + Math.random() - 0.5, 0, sz + Math.random() - 0.5), vel: V(),
     hp, maxHp: hp, yaw: Math.random() * 6, stagger: 0, hurt: 0, flash: 0,
     windup: 0, cool: 0.5, step: Math.random() * 6, dead: 0, spin: 0, rise: 1, orbitT: 0,
-    flinch: 0, twist: 0, tilt: (Math.random() - 0.5) * 0.7,
+    flinch: 0, slow: 0, twist: 0, tilt: (Math.random() - 0.5) * 0.7,
   })
   if (Math.random() < 0.3) sfx.growl()
 }
+
+// 골목대장이 쓰는 금관
+const crownGeo = weld([
+  { g: cyl(0.3, 0.27, 0.14, 10), c: 0xffc42e },
+  ...[0, 1, 2, 3, 4].map((i) => {
+    const a = (i / 5) * Math.PI * 2
+    return { g: new THREE.ConeGeometry(0.09, 0.24, 4), c: i % 2 ? 0xffd860 : 0xffc42e, p: [Math.cos(a) * 0.23, 0.17, Math.sin(a) * 0.23] as [number, number, number] }
+  }),
+])
 
 function removeEnemy(e: Enemy) {
   scene.remove(e.rig.root)
   e.rig.mat.dispose()
 }
 
-// 경험치 구슬. 메시 하나로 전부 그린다.
-interface Gem { pos: THREE.Vector3; xp: number; pull: number; t: number }
-const GEM_MAX = 260
+// 경험치 구슬과 돈. 메시 하나씩으로 전부 그린다. 돈이면 xp가 금액이다.
+interface Gem { pos: THREE.Vector3; cash: boolean; xp: number; pull: number; t: number }
+const GEM_MAX = 400
 let gems: Gem[] = []
 const gemMesh = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.13), new THREE.MeshBasicMaterial(), GEM_MAX)
 gemMesh.frustumCulled = false
 gemMesh.count = 0
 gemMesh.setColorAt(0, new THREE.Color())
-scene.add(gemMesh)
+const coinMesh = new THREE.InstancedMesh(weld([{ g: cyl(0.15, 0.15, 0.05, 10), c: 0xffffff, r: [Math.PI / 2, 0, 0] }, { g: new THREE.BoxGeometry(0.07, 0.14, 0.07), c: 0xc9a24a }]), new THREE.MeshBasicMaterial({ vertexColors: true }), GEM_MAX)
+coinMesh.frustumCulled = false
+coinMesh.count = 0
+coinMesh.setColorAt(0, new THREE.Color())
+scene.add(gemMesh, coinMesh)
 
 // 좀비 머리 위 체력 바. 바탕과 채움을 메시 하나씩으로 전부 그린다.
 const BAR_MAX = 80
@@ -217,7 +281,7 @@ function updateBars() {
   let n = 0
   for (const e of state === 'play' ? enemies : []) {
     // 두목은 화면 위쪽에 따로 표시한다.
-    if (e.dead || e.rise > 0 || e.type.key === 'boss' || n >= BAR_MAX) continue
+    if (e.dead || e.rise > 0 || isBoss(e) || n >= BAR_MAX) continue
     const w = 0.8 * e.type.scale
     const at = V(e.pos.x, e.pos.y + (e.type.species === 'rabbit' ? 2.5 : 2.2) * e.type.scale, e.pos.z).addScaledVector(right, -w / 2)
     barBack.setMatrixAt(n, m.compose(tmp.copy(at).addScaledVector(right, -0.03), camera.quaternion, tmp2.set(w + 0.06, 0.15, 1)))
@@ -228,21 +292,23 @@ function updateBars() {
   barBack.instanceMatrix.needsUpdate = barFill.instanceMatrix.needsUpdate = true
 }
 
+const isBoss = (e: Enemy) => e.type.key === 'boss' || e.type.key === 'king'
 let bossHtml = ''
 function updateBossHud() {
   const html = enemies
-    .filter((e) => e.type.key === 'boss' && !e.dead)
-    .map((e) => `<div>두목 좀비 ${Math.ceil(e.hp).toLocaleString()} / ${Math.ceil(e.maxHp).toLocaleString()}<div class="bar"><b style="width:${clamp(e.hp / e.maxHp, 0, 1) * 100}%"></b></div></div>`)
+    .filter((e) => isBoss(e) && !e.dead)
+    .map((e) => `<div>${e.type.key === 'king' ? '골목대장' : '두목 좀비'} ${Math.ceil(e.hp).toLocaleString()} / ${Math.ceil(e.maxHp).toLocaleString()}<div class="bar"><b style="width:${clamp(e.hp / e.maxHp, 0, 1) * 100}%"></b></div></div>`)
     .join('')
   if (html !== bossHtml) $('boss').innerHTML = bossHtml = html
 }
 
-function dropGem(at: THREE.Vector3, xp: number) {
+function dropGem(at: THREE.Vector3, xp: number, cash = false) {
   if (gems.length >= GEM_MAX) {
-    gems[Math.floor(Math.random() * GEM_MAX)].xp += xp
-    return
+    // 자리가 없으면 이미 떨어진 같은 종류에 합친다.
+    const same = gems.filter((g) => g.cash === cash)
+    if (same.length) return void (same[Math.floor(Math.random() * same.length)].xp += xp)
   }
-  gems.push({ pos: V(at.x + (Math.random() - 0.5) * 0.6, 0.35, at.z + (Math.random() - 0.5) * 0.6), xp, pull: 0, t: Math.random() * 6 })
+  gems.push({ pos: V(at.x + (Math.random() - 0.5) * 0.9, 0.35, at.z + (Math.random() - 0.5) * 0.9), cash, xp, pull: 0, t: Math.random() * 6 })
 }
 
 function dropLoot(at: THREE.Vector3) {
@@ -251,10 +317,11 @@ function dropLoot(at: THREE.Vector3) {
   let kind = roll < 0.1 ? 4 : roll < 0.13 ? 5 : roll < 0.16 ? 6 : 3
   if (kind === 3 && Math.random() > (run.hp < run.maxHp * 0.5 ? 0.35 : 0.12)) {
     // 가장 모자란 총의 탄약이 더 잘 나온다.
-    const need = WEAPONS.map((w, i) => (i ? 1.1 - run.reserve[i] / w.maxReserve : 0))
+    const need = WEAPONS.map((w, i) => (i && run.owned[i] ? 1.1 - run.reserve[i] / w.maxReserve : 0))
     let r = Math.random() * need.reduce((a, b) => a + b, 0)
     kind = need.findIndex((n) => (r -= n) <= 0)
     if (kind < 0) kind = 0
+    if (kind > 2) kind += 4
   }
   const mesh = new THREE.Mesh(pickGeos[kind], pickMat)
   scene.add(mesh)
@@ -263,7 +330,7 @@ function dropLoot(at: THREE.Vector3) {
 
 // ---------- 진행 상태 ----------
 
-type State = 'title' | 'select' | 'play' | 'pause' | 'cards' | 'over'
+type State = 'title' | 'select' | 'play' | 'pause' | 'cards' | 'talk' | 'over'
 let state: State = 'title'
 let elapsed = 0
 let level = 1
@@ -273,6 +340,18 @@ let xpStepT = 0
 let spawnT = 0
 let swarmT = 0
 let bossT = 0
+let bossN = 0 // 지금까지 나온 두목 수
+let won = false // 골목대장을 쓰러뜨렸다.
+let endless = false // 클리어한 뒤 이어서 하는 중이다.
+let winT = 0 // 클리어 화면이 뜰 때까지 남은 시간
+let popT = 0
+let runPace = 1
+let overAt = 0
+const winning = () => won && !endless
+let wave = 1
+let rest = false // 웨이브가 끝나 상점이 열려 있다.
+let inShop = false
+let bonusCards = 0 // 의뢰를 끝내고 받을 카드 수
 let score = 0
 let kills = 0
 let heads = 0
@@ -288,9 +367,18 @@ const bestKey = () => (pace === 1 ? 'alley-best-2' : `alley-best-2-x${pace}`)
 let best = { score: 0, time: 0 }
 const clockText = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
 const showBest = () => ($('best').textContent = best.score ? `최고 기록 ${best.score.toLocaleString()}점, ${clockText(best.time)} 생존` : '')
+// 클리어 도장. 배속마다 가장 빠른 클리어 시간을 남긴다.
+const clears: Record<string, number> = JSON.parse(localStorage.getItem('alley-clear') ?? '{}')
+function showStamps() {
+  document.querySelectorAll<HTMLButtonElement>('.pace button').forEach((b) => {
+    b.textContent = `x${b.value}`
+    if (clears[b.value]) b.append(Object.assign(document.createElement('em'), { textContent: `클리어 ${clockText(clears[b.value])}` }))
+  })
+}
 function setPace(n: number) {
   pace = n
   localStorage.setItem('alley-pace', String(n))
+  showStamps()
   best = JSON.parse(localStorage.getItem(bestKey()) ?? 'null') ?? { score: 0, time: 0 }
   showBest()
   document.querySelectorAll<HTMLButtonElement>('.pace button').forEach((b) => b.setAttribute('aria-pressed', String(b.value === String(n))))
@@ -303,8 +391,8 @@ setPace(clamp(Math.round(Number(localStorage.getItem('alley-pace'))) || 1, 1, 3)
 
 function setState(s: State) {
   state = s
-  for (const id of ['title', 'select', 'cards', 'pause', 'over']) $(id).classList.toggle('on', id === s)
-  $('hud').classList.toggle('on', s !== 'title' && s !== 'select')
+  for (const id of ['title', 'select', 'cards', 'talk', 'pause', 'over']) $(id).classList.toggle('on', id === s)
+  $('hud').classList.toggle('on', s !== 'title' && s !== 'select' && s !== 'talk' && !(s === 'over' && winning()))
   if (s === 'play') lockMouse()
   else if (document.pointerLockElement) document.exitPointerLock()
 }
@@ -335,6 +423,14 @@ let charSel = 0
 let charReady = true
 let selectAt = 0
 
+async function loadChar(i: number) {
+  try {
+    return await (loaded[i] ??= CHARS[i].load())
+  } catch (err) {
+    loaded[i] = undefined // 다음에 다시 받아 본다.
+    throw err
+  }
+}
 async function pickChar(i: number) {
   charSel = i
   charReady = false
@@ -344,14 +440,13 @@ async function pickChar(i: number) {
   const note = cards[i].querySelector('span')!
   note.textContent = '불러오는 중'
   try {
-    const next = await (loaded[i] ??= CHARS[i].load())
+    const next = await loadChar(i)
     note.textContent = CHARS[i].desc
     if (charSel !== i) return // 그사이 다른 캐릭터를 골랐다.
     useRig(next)
     charReady = true
   } catch (err) {
     console.error(err)
-    loaded[i] = undefined
     note.textContent = '불러오지 못했다. 다시 눌러라'
   }
 }
@@ -389,14 +484,22 @@ function clearField() {
   shots = []
   pickups = []
   gems = []
+  flames = []
   score = kills = heads = combo = bestCombo = elapsed = xp = 0
   level = 1
   comboT = spawnT = xpStep = 0
   swarmT = DIRECTOR.swarmEvery
   bossT = DIRECTOR.bossEvery
+  bossN = 0
+  won = endless = false
+  setDawn(0)
   orbitMeshes.forEach((m) => (m.visible = false))
   for (const g of gas) g.live = g.mesh.visible = true
-  gemMesh.count = 0
+  gemMesh.count = coinMesh.count = 0
+  closeShop()
+  rest = false
+  wave = 1
+  bonusCards = 0
   newRun()
 }
 
@@ -416,7 +519,7 @@ let cardAt = 0
 function openCards() {
   cardAt = performance.now()
   sfx.clear()
-  cardPicks = [...UPGRADES].sort(() => Math.random() - 0.5).slice(0, 3)
+  cardPicks = UPGRADES.filter((u) => u.when?.(run) ?? true).sort(() => Math.random() - 0.5).slice(0, 3)
   cardSel = 0
   $('row').replaceChildren(
     ...cardPicks.map((u, i) => {
@@ -453,18 +556,68 @@ function chooseCard(i: number) {
 }
 
 function gameOver() {
+  const clear = winning()
   const record = score > best.score
   if (record) {
     best = { score, time: elapsed }
     localStorage.setItem(bestKey(), JSON.stringify(best))
     showBest()
   }
-  $('overt').textContent = record ? '신기록!' : player.dead ? '골목에서 쓰러졌다' : '여기까지'
+  $('over').classList.toggle('clear', clear)
+  $('overt').textContent = clear ? '골목을 되찾았다' : record ? '신기록!' : player.dead ? '골목에서 쓰러졌다' : '여기까지'
   $('stats').textContent = ''
-  const lines = [`${score.toLocaleString()}점, ${clockText(elapsed)} 생존, 레벨 ${level}, 난이도 x${pace}`, `처치 ${kills}, 헤드샷 ${heads}, 최고 콤보 ${bestCombo}`]
+  const lines = [`${score.toLocaleString()}점, ${clockText(elapsed)} ${clear ? '만에 클리어' : '생존'}, 레벨 ${level}, 난이도 x${pace}${endless ? ', 무한 모드' : ''}`, `처치 ${kills}, 헤드샷 ${heads}, 최고 콤보 ${bestCombo}`]
   if (!record) lines.push(`최고 기록까지 ${(best.score - score).toLocaleString()}점`)
+  else if (clear) lines.push('신기록!')
+  const next = [2, 3].find((n) => !clears[n])
+  if (clear) lines.push(next ? `다음 도전은 난이도 x${next}` : '모든 난이도를 클리어했다')
   for (const l of lines) $('stats').append(Object.assign(document.createElement('div'), { textContent: l }))
+  overAt = performance.now()
   setState('over')
+}
+
+/** 골목대장이 쓰러졌다. 남은 좀비가 차례로 터지고 해가 뜬 뒤 클리어 화면으로 간다. */
+function win(at: THREE.Vector3) {
+  won = true
+  winT = 4.5
+  popT = 0.7
+  runPace = pace
+  clears[pace] = Math.min(clears[pace] ?? Infinity, elapsed)
+  localStorage.setItem('alley-clear', JSON.stringify(clears))
+  showStamps()
+  message('골목대장을 쓰러뜨렸다')
+  fx.slowmo(1.5, 0.22)
+  fx.shake(1)
+  fx.ring(at, 9, 0xffd23a)
+  fx.burst(V(at.x, 1.6, at.z), 60, 0xffc42e, 9, 0.16, 1.4, 6)
+  sfx.boom()
+  sfx.clear()
+  rumble(1, 1, 500)
+}
+/** 남은 좀비를 가까운 순서로 터뜨린다. */
+function popEnemies(real: number) {
+  popT -= real
+  while (popT <= 0) {
+    popT += 0.05
+    const e = enemies.filter((o) => !o.dead).sort((a, b) => a.pos.distanceTo(player.pos) - b.pos.distanceTo(player.pos))[0]
+    if (!e) break
+    fx.burst(V(e.pos.x, 1, e.pos.z), 14, BLOOD, 6, 0.13, 0.9, 10)
+    killEnemy(e, V(e.pos.x - player.pos.x, 0, e.pos.z - player.pos.z).normalize(), 'auto')
+  }
+}
+function updateWin(real: number) {
+  popEnemies(real)
+  if ((winT -= real) <= 0) gameOver()
+}
+function goEndless() {
+  if (!winning()) return
+  setPace(runPace) // 클리어 화면에서 배속을 바꿨어도 하던 판은 그대로 잇는다.
+  endless = true
+  wave++
+  bossT = DIRECTOR.bossEvery
+  setState('play')
+  message('무한 모드')
+  sfx.wave()
 }
 
 function lose() {
@@ -478,6 +631,7 @@ function lose() {
 $('start').onclick = $('change').onclick = openSelect
 $('quit').addEventListener('click', gameOver)
 $('again').onclick = startGame
+$('endless').onclick = goEndless
 $('go').onclick = confirmChar
 $('resume').onclick = () => setState('play')
 
@@ -487,6 +641,374 @@ function message(t: string) {
   msgT = 2
 }
 
+// ---------- 상점 ----------
+
+interface Npc { role: number; rig: Hero; sign: THREE.Mesh; x: number; z: number; ry: number }
+let npcs: Npc[] = []
+let shopReady = false
+let shopId = 0 // 상점을 준비하는 사이에 새 판을 시작했는지 가린다.
+let shopVisits = 0
+let stock: typeof UPGRADES = []
+let played = new Set<number>() // 이번 상점에서 이벤트를 한 사람
+let gambles = 0
+let discount = 1
+const room = buildRoom()
+room.visible = false
+scene.add(room)
+// 상점이 열렸다는 것을 멀리서도 알려 주는 빛기둥
+const beacon = new THREE.Mesh(
+  new THREE.CylinderGeometry(1.9, 1.9, 14, 20, 1, true).translate(0, 7, 0),
+  new THREE.MeshBasicMaterial({ color: 0xffb23a, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }),
+)
+beacon.visible = false
+scene.add(beacon)
+
+/** 두목이 쓰러져 웨이브가 끝났다. */
+function startRest() {
+  rest = true
+  popT = 0.5
+  message(`웨이브 ${wave} 완료`)
+  fx.slowmo(0.7, 0.3)
+  sfx.clear()
+  if (run.quest) {
+    run.quest = null
+    fx.number(V(player.pos.x, 2.2, player.pos.z), '의뢰 실패', 'bad')
+  }
+  beacon.visible = true
+  played = new Set()
+  gambles = 0
+  discount = 1
+  stock = rollStock(run)
+  void prepareShop()
+}
+async function prepareShop() {
+  const id = ++shopId
+  shopReady = false
+  const roles = CHARS.map((_, i) => i).filter((i) => i !== charSel)
+  const rigs = await Promise.all(roles.map((i) => loadChar(i).catch(() => null)))
+  if (id !== shopId) return
+  npcs = roles.flatMap((role, k) => {
+    const r = rigs[k]
+    if (!r) return []
+    const [x, z, ry] = STALLS[k]
+    r.root.position.set(ROOM.x + x, 0, z)
+    r.root.rotation.y = ry
+    r.root.visible = true
+    for (const g of [r.body, r.torso, r.head]) g.rotation.set(0, 0, 0)
+    r.body.position.set(0, 0, 0)
+    r.armR.rotation.set(0.12, 0, 0.1)
+    r.armL.rotation.set(0.12, 0, -0.1)
+    r.mat.emissive.set(0)
+    return [{ role, rig: r, sign: nameSign(CHARS[role].name, STALLS[k]), x: ROOM.x + x, z, ry }]
+  })
+  shopReady = true
+}
+function enterShop() {
+  inShop = true
+  shopVisits++
+  // 아직 남아 있던 좀비를 치우고 바닥의 돈과 구슬을 챙긴다.
+  enemies.forEach(removeEnemy)
+  enemies = []
+  for (const g of gems) g.cash ? (run.cash += g.xp) : (xp += g.xp * run.mods.xp)
+  gems = []
+  room.visible = true
+  for (const n of npcs) scene.add(n.rig.root, n.sign)
+  player.pos.set(ROOM.x, 0, 3)
+  player.vel.set(0, 0, 0)
+  player.yaw = player.face = player.pitch = player.reload = 0
+  message('떡볶이 포차')
+  sfx.pickup()
+}
+function closeShop() {
+  shopId++
+  for (const n of npcs) {
+    scene.remove(n.rig.root, n.sign)
+    const mat = n.sign.material as THREE.MeshBasicMaterial
+    mat.map?.dispose()
+    mat.dispose()
+  }
+  npcs = []
+  inShop = room.visible = beacon.visible = false
+}
+function nextWave() {
+  if (inShop) {
+    player.pos.set(0, 0, 3.4)
+    player.yaw = player.face = player.pitch = 0
+  }
+  closeShop()
+  rest = false
+  wave++
+  flowT = 0
+  player.safeT = 2
+  message(`웨이브 ${wave}`)
+  sfx.wave()
+}
+
+/** 상점이 열려 있는 동안의 안내와 이동 */
+function updateRest(real: number) {
+  const key = input.device === 'pad' ? 'A' : 'E'
+  let text = ''
+  let act = () => {}
+  const p = player.pos
+  if (!inShop) {
+    popEnemies(real)
+    if (input.next) return nextWave()
+    if (Math.hypot(p.x, p.z) < 3.6) {
+      text = shopReady ? `${key} 상점 들어가기` : '문 여는 중'
+      if (shopReady) act = enterShop
+    }
+  } else {
+    p.x = clamp(p.x, ROOM.x - ROOM.w + 0.3, ROOM.x + ROOM.w - 0.3)
+    p.z = clamp(p.z, -ROOM.d + 0.3, ROOM.d - 0.1)
+    const block = (x: number, z: number, r: number) => {
+      const d = Math.hypot(p.x - x, p.z - z)
+      if (d < r && d > 1e-4) {
+        p.x = x + ((p.x - x) / d) * r
+        p.z = z + ((p.z - z) / d) * r
+      }
+    }
+    block(ROOM.x, -0.6, 0.95)
+    for (const [x, z, ry] of STALLS) block(ROOM.x + x - Math.sin(ry) * 0.5, z - Math.cos(ry) * 0.5, 1.15)
+    const near = npcs.map((n) => ({ n, d: Math.hypot(n.x - p.x, n.z - p.z) })).sort((a, b) => a.d - b.d)[0]
+    if (near && near.d < 2.6) {
+      text = `${key} ${CHARS[near.n.role].name}에게 말 걸기`
+      act = () => openTalk(near.n)
+    } else if (p.z > ROOM.d - 1.3 && Math.abs(p.x - ROOM.x) < 1.4) {
+      text = `${key} 나가서 다음 웨이브 시작`
+      act = nextWave
+    }
+  }
+  $('prompt').style.display = text ? 'block' : 'none'
+  $('prompt').textContent = text
+  if (input.use) act()
+}
+
+// 의뢰
+function questHit(kind: string) {
+  const q = run.quest
+  if (!q) return
+  if (q.kind === 'combo') q.have = Math.max(q.have, combo)
+  else if (q.kind === kind) q.have++
+  if (q.have < q.need) return
+  run.quest = null
+  bonusCards++
+  message('의뢰 성공')
+}
+
+// 대화창
+interface Option { label: string; note?: string; price?: number; off?: string | false; run: () => void }
+let talker: Npc | null = null
+let options: Option[] = []
+let optSel = 0
+let talkTick: ((real: number) => void) | null = null
+let chatN = 0
+
+function say(text: string, opts: Option[], sel = 0) {
+  options = opts
+  talkTick = null
+  $('gauge').hidden = true
+  $('talkname').textContent = CHARS[talker!.role].name
+  $('talktext').textContent = text
+  $('talkcash').textContent = wonText(run.cash)
+  $('opts').replaceChildren(...opts.map((o, i) => {
+    const b = document.createElement('button')
+    b.append(Object.assign(document.createElement('span'), { textContent: o.label }))
+    b.append(Object.assign(document.createElement('em'), { textContent: o.off || (o.price ? wonText(o.price) : '') }))
+    if (o.note) b.append(Object.assign(document.createElement('small'), { textContent: o.note }))
+    b.classList.toggle('off', !!o.off || (o.price ?? 0) > run.cash)
+    b.onclick = () => choose(i)
+    b.onmouseenter = () => selectOpt(i)
+    return b
+  }))
+  selectOpt(Math.min(sel, opts.length - 1))
+}
+function selectOpt(i: number) {
+  optSel = i
+  ;[...$('opts').children].forEach((b, k) => b.classList.toggle('sel', k === i))
+}
+function choose(i: number) {
+  const o = options[i]
+  if (!o || state !== 'talk') return
+  if (o.off) return sfx.empty()
+  if ((o.price ?? 0) > run.cash) {
+    sfx.empty()
+    $('talktext').textContent = VOICES[talker!.role].broke
+    return
+  }
+  run.cash -= o.price ?? 0
+  sfx.ui()
+  o.run()
+}
+function openTalk(n: Npc) {
+  talker = n
+  const v = VOICES[n.role]
+  setState('talk')
+  mainMenu(shopVisits % 2 ? v.to[charSel] : v.hello[(shopVisits >> 1) % v.hello.length])
+}
+function closeTalk() {
+  talker = null
+  talkTick = null
+  setState('play')
+}
+function updateTalk(real: number) {
+  talkTick?.(real)
+  if (state !== 'talk') return
+  const move = input.nav + input.navY * 2
+  if (move) {
+    selectOpt(clamp(optSel + move, 0, options.length - 1))
+    sfx.ui()
+  }
+  if (input.weapon >= 0) choose(input.weapon)
+  else if (input.confirm || (input.use && input.device === 'kbm')) choose(optSel)
+  else if (input.back) closeTalk()
+}
+const leave: Option = { label: '그만 이야기하기', run: closeTalk }
+function mainMenu(text: string) {
+  const role = talker!.role
+  const v = VOICES[role]
+  const event = EVENTS[role]
+  say(text, [
+    { label: '물건 보기', run: () => goodsMenu(v.sell) },
+    { label: event.name, note: event.note, off: played.has(role) && '이번엔 끝났다', run: event.run },
+    { label: '수다 떨기', run: () => mainMenu(v.chat[chatN++ % v.chat.length]) },
+    leave,
+  ])
+}
+function goodsMenu(text: string, sel = 0) {
+  const me = talker!.role
+  const here = (role: number) => npcs.some((n) => n.role === role)
+  // 자리를 비운 사람의 물건은 대신 맡은 사람이 판다.
+  const seller = (role: number): number => (here(role) ? role : seller(STAND_IN[role]))
+  const list = CHARS.map((_, role) => role).filter((role) => seller(role) === me).flatMap((role) => goodsOf(role, run, stock).map((g) => ({ g, role })))
+  const opts = list.map(({ g, role }, i): Option => ({
+    label: g.name, note: g.desc, off: g.off?.(run), price: Math.round(g.price * (role === RAVEN ? discount : 1)),
+    run: () => {
+      const had = [...run.owned]
+      g.buy(run)
+      const got = run.owned.findIndex((o, k) => o && !had[k])
+      if (got >= 0) player.weapon = got
+      refillMags()
+      sfx.pickup()
+      goodsMenu(VOICES[me].thanks, i)
+    },
+  }))
+  say(text, [...opts, { label: '다른 이야기 하기', run: () => mainMenu(VOICES[me].more) }], sel)
+}
+
+const EVENTS: Record<number, { name: string; note: string; run: () => void }> = {
+  [KNIGHT]: {
+    name: '의뢰 받기', note: '다음 웨이브에 해내면 강화 카드 한 장',
+    run: () => {
+      const q = QUESTS[Math.floor(Math.random() * QUESTS.length)]
+      say(`다음 웨이브가 끝나기 전에 ${q.ask} 주시오. 해내면 강화 카드를 한 장 주겠소.`, [
+        { label: '맡겠다', run: () => { played.add(KNIGHT); run.quest = { kind: q.kind, need: q.need, have: 0 }; mainMenu('믿고 있겠소. 투구 끈을 단단히 매시오.') } },
+        { label: '거절한다', run: () => { played.add(KNIGHT); mainMenu('솔직한 것도 용기요.') } },
+      ])
+    },
+  },
+  [RAVEN]: {
+    name: '사격 내기', note: '5,000원을 걸고 세 발 중 두 발을 맞히면 무기와 탄약 30% 할인',
+    run: () => say('바늘이 초록 칸에 왔을 때 쏴. 세 발 중 두 발이면 네가 이긴 거야.', [
+      { label: '내기한다', price: 5000, run: () => { played.add(RAVEN); shootGame(0, 0) } },
+      { label: '다음에 한다', run: () => mainMenu('겁먹었네.') },
+    ]),
+  },
+  [CORDELIA]: {
+    name: '저주 거래', note: '최대 체력을 바치고 힘을 얻는다',
+    run: () => say('최대 체력 20을 줘. 대신 모든 총의 피해를 30% 올려 줄게. 되돌릴 수는 없어.', [
+      {
+        label: '거래한다', off: run.maxHp <= 40 && '체력이 모자란다',
+        run: () => {
+          played.add(CORDELIA)
+          run.maxHp -= 20
+          run.hp = Math.min(run.hp, run.maxHp)
+          run.mods.dmg = run.mods.dmg.map((d) => d * 1.3)
+          sfx.zap()
+          mainMenu('계약 성립. 조금 어지러운 건 정상이야.')
+        },
+      },
+      { label: '거절한다', run: () => mainMenu('현명하네. 재미는 없지만.') },
+    ]),
+  },
+  [SUNNY]: {
+    name: '랜덤 떡볶이', note: '맛있거나, 평범하거나, 엄청 맵거나',
+    run: () => say('오늘의 비밀 메뉴야! 뭐가 들었는지는 나도 몰라. 먹어 볼래?', [
+      {
+        label: '먹는다', price: 5000,
+        run: () => {
+          played.add(SUNNY)
+          const roll = Math.floor(Math.random() * 3)
+          if (roll === 0) {
+            run.hp = run.maxHp
+            sfx.clear()
+            mainMenu('대박, 치즈 떡이다! 체력이 전부 찼어!')
+          } else if (roll === 1) {
+            run.hp = Math.min(run.maxHp, run.hp + 20)
+            mainMenu('평범하게 맛있네. 체력이 20 찼어.')
+          } else {
+            run.hp = Math.max(1, run.hp - 20)
+            run.mods.speed *= 1.1
+            sfx.hurt()
+            mainMenu('앗, 불지옥 맛이다! 체력이 20 깎였지만 발이 10% 빨라졌어!')
+          }
+        },
+      },
+      { label: '사양한다', run: () => mainMenu('에이, 겁쟁이!') },
+    ]),
+  },
+  [GOTH]: { name: '홀짝', note: '맞히면 건 돈의 두 배, 한 번에 세 판까지', run: () => oddEven('구슬을 쥐었어. 홀일까, 짝일까?') },
+}
+
+function oddEven(text: string) {
+  if (gambles >= 3) {
+    played.add(GOTH)
+    return mainMenu(`${text} 오늘은 여기까지. 더 하면 네가 울 것 같아.`)
+  }
+  const half = Math.floor(run.cash / 2000) * 1000
+  const bet = (odd: boolean, stake: number): Option => ({
+    label: `${odd ? '홀' : '짝'}에 건다`, price: stake,
+    run: () => {
+      gambles++
+      const n = 1 + Math.floor(Math.random() * 10)
+      const hit = (n % 2 === 1) === odd
+      if (hit) run.cash += stake * 2
+      ;(hit ? sfx.clear : sfx.over)()
+      oddEven(`구슬은 ${n}개. ${hit ? `맞혔네. ${wonText(stake * 2)} 가져가.` : '틀렸어. 고마워.'}`)
+    },
+  })
+  const big = half > 5000 ? [bet(true, half), bet(false, half)] : []
+  say(text, [bet(true, 5000), bet(false, 5000), ...big, { label: '그만한다', run: () => { if (gambles) played.add(GOTH); mainMenu('잃기 전에 일어나는 것도 재주야.') } }])
+}
+
+function shootGame(shot: number, hits: number) {
+  if (shot === 3) {
+    if (hits >= 2) discount = 0.7
+    ;(hits >= 2 ? sfx.clear : sfx.over)()
+    return mainMenu(hits >= 2 ? `${hits}발 명중. 인정할게. 무기와 탄약은 30% 깎아 줄게.` : `${hits}발 명중. 연습 더 하고 와. 내기 돈은 잘 쓸게.`)
+  }
+  const width = 0.2 - shot * 0.035
+  const from = 0.1 + Math.random() * (0.8 - width)
+  let t = Math.random() * 6
+  const at = () => 0.5 + 0.5 * Math.sin(t)
+  say(`${shot + 1}번째 발. 지금까지 ${hits}발 명중.`, [{
+    label: '쏜다',
+    run: () => {
+      const ok = at() >= from && at() <= from + width
+      sfx.shoot(0)
+      if (ok) sfx.head()
+      shootGame(shot + 1, hits + +ok)
+    },
+  }])
+  $('gauge').hidden = false
+  const [zone, needle] = [...$('gauge').children] as HTMLElement[]
+  zone.style.left = `${from * 100}%`
+  zone.style.width = `${width * 100}%`
+  talkTick = (real) => {
+    t += real * (2.3 + shot * 0.7)
+    needle.style.left = `${at() * 100}%`
+  }
+}
+
 // ---------- 전투 ----------
 
 const tmp = V()
@@ -494,6 +1016,9 @@ const tmp2 = V()
 
 function hurtEnemy(e: Enemy, dmg: number, dir: THREE.Vector3, knock: number, kind: '' | 'head' | 'kick' | 'auto', at: THREE.Vector3) {
   if (e.dead) return
+  const crit = Math.random() < run.mods.crit
+  if (crit) dmg *= 2
+  if (run.mods.frost) e.slow = 1.5
   e.hp -= dmg
   e.hurt += dmg * (kind === 'head' ? 1.7 : 1)
   e.flash = 1
@@ -508,7 +1033,7 @@ function hurtEnemy(e: Enemy, dmg: number, dir: THREE.Vector3, knock: number, kin
   fx.burst(at, big ? 12 : 5, BLOOD, 2.6, 0.08, 0.55, 11, tmp2.copy(dir).multiplyScalar(-0.35))
   fx.burst(at, big ? 16 : 6, BLOOD, big ? 6 : 4.5, 0.1, 0.7, 12, tmp2.copy(dir).multiplyScalar(0.9))
   fx.burst(at, 3, furColor(e.type.species), 3, 0.08, 0.8, 7)
-  fx.number(at, String(Math.round(dmg)), kind)
+  fx.number(at, String(Math.round(dmg)), crit ? 'kick' : kind)
   if (e.hp <= 0) return killEnemy(e, dir, kind)
   if (e.hurt >= e.type.stagger && e.stagger <= 0) {
     e.hurt = 0
@@ -521,7 +1046,10 @@ function hurtEnemy(e: Enemy, dmg: number, dir: THREE.Vector3, knock: number, kin
 function killEnemy(e: Enemy, dir: THREE.Vector3, kind: string) {
   e.dead = 0.001
   const big = kind === 'head' || kind === 'kick'
-  dropGem(e.pos, e.type.xp)
+  if (!winning()) {
+    dropGem(e.pos, e.type.xp)
+    if (e.type.cash) dropGem(e.pos, e.type.cash * pace, true)
+  }
   e.spin = (Math.random() < 0.5 ? -1 : 1) * (5 + Math.random() * 6)
   const f = kind === 'kick' ? 13 : 6
   e.vel.set(dir.x * f, kind === 'kick' ? 6.5 : 4.2, dir.z * f)
@@ -549,7 +1077,10 @@ function killEnemy(e: Enemy, dir: THREE.Vector3, kind: string) {
   }
   rumble(0.5, 0.6, 90)
   if (run.mods.leech) run.hp = Math.min(run.maxHp, run.hp + run.mods.leech)
-  dropLoot(e.pos)
+  if (!winning()) dropLoot(e.pos)
+  if (e.type.key === 'king' && !player.dead) win(e.pos)
+  else if (isBoss(e) && !player.dead && !rest && !winning() && !enemies.some((o) => isBoss(o) && !o.dead)) startRest()
+  questHit(kind)
   if (kind === 'head' && run.mods.boom) explode(tmp.copy(e.pos).setY(1).clone(), 2.6, 45 * run.mods.boom, false)
 }
 
@@ -580,13 +1111,21 @@ function popGas(g: (typeof gas)[number]) {
 }
 
 function hurtPlayer(d: number) {
-  if (player.kickT > 0 || player.hurtT > 0 || player.dead) return // 발차기 중이거나 방금 맞았으면 무적이다.
-  run.hp -= d
+  if (player.kickT > 0 || player.hurtT > 0 || player.safeT > 0 || player.dead || rest || winning()) return // 발차기 중이거나 방금 맞았으면 무적이다.
+  run.hp -= d * run.mods.armor
   player.hurtT = 0.35
   fx.shake(0.45)
   sfx.hurt()
   rumble(0.9, 0.4, 180)
-  if (run.hp <= 0) lose()
+  if (run.hp > 0) return
+  if (!run.mods.revive) return lose()
+  run.mods.revive = 0
+  run.hp = run.maxHp / 2
+  player.safeT = 2
+  message('밥 먹고 다시 나왔다')
+  fx.slowmo(0.5, 0.3)
+  sfx.clear()
+  shove(6, 0, 14)
 }
 
 function raySphere(o: THREE.Vector3, d: THREE.Vector3, c: THREE.Vector3, r: number) {
@@ -598,11 +1137,11 @@ function raySphere(o: THREE.Vector3, d: THREE.Vector3, c: THREE.Vector3, r: numb
 }
 
 interface Target { t: number; enemy?: Enemy; head?: boolean; gas?: (typeof gas)[number]; n?: THREE.Vector3 }
-function castShot(o: THREE.Vector3, d: THREE.Vector3, max: number, pad = 1): Target {
+function castShot(o: THREE.Vector3, d: THREE.Vector3, max: number, pad = 1, skip?: Map<Enemy, unknown>): Target {
   const w = rayWorld(o, d, max)
   let best: Target = { t: w ? w.t : max, n: w ? V(w.nx, w.ny, w.nz) : undefined }
   for (const e of enemies) {
-    if (e.dead || e.rise > 0.6) continue
+    if (e.dead || e.rise > 0.6 || skip?.has(e)) continue
     const s = e.type.scale
     if (raySphere(o, d, tmp.set(e.pos.x, e.pos.y + s, e.pos.z), 1.5 * s) < 0 && o.distanceTo(tmp) > 1.5 * s) continue
     e.rig.head.getWorldPosition(tmp)
@@ -639,6 +1178,8 @@ function fire() {
   const start = camera.position.clone().addScaledVector(fwd, camera.position.distanceTo(eye) * 0.85)
   const point = start.clone().addScaledVector(fwd, castShot(start, fwd, 60).t)
   const base = point.sub(eye).normalize()
+  if (i === 4) torch(base)
+  if (i === 5) launch(eye, base)
   const spread = w.spread * (player.aim > 0.6 ? 1 : 2.6) + player.bloom * 0.03
   let hit = false
   let headHit = false
@@ -649,7 +1190,12 @@ function fire() {
     const right = V(-base.z, 0, base.x).normalize()
     const up = V().crossVectors(right, base)
     const d = base.clone().addScaledVector(right, Math.cos(a) * r).addScaledVector(up, Math.sin(a) * r).normalize()
-    const t = castShot(eye, d, 60)
+    let t = castShot(eye, d, 60)
+    // 관통탄은 벽에 닿을 때까지 맞은 좀비를 모두 기록한다.
+    while (w.pierce && t.enemy) {
+      total.set(t.enemy, { dmg: w.dmg * run.mods.dmg[i] * (t.head ? run.mods.head : 1), head: !!t.head, at: eye.clone().addScaledVector(d, t.t) })
+      t = castShot(eye, d, 60, 1, total)
+    }
     const end = eye.clone().addScaledVector(d, t.t)
     fx.tracer(muzzlePos, end)
     if (t.enemy) {
@@ -677,21 +1223,49 @@ function fire() {
     const m = $('hitm')
     m.style.setProperty('--c', headHit ? '#ffd23a' : '#fff')
     m.animate([{ opacity: 1, transform: `scale(${headHit ? 1.8 : 1.3})` }, { opacity: 0, transform: 'scale(.9)' }], 220)
-    fx.hitstop(headHit ? 0.05 : [0.028, 0.014, 0.065][i])
+    fx.hitstop(headHit ? 0.05 : [0.028, 0.014, 0.065, 0.075][i])
     fx.shake(headHit ? 0.16 : 0.08)
   }
   sfx.shoot(i)
   fx.shake(w.shake)
-  fx.muzzle(muzzlePos, i === 2 ? 1.6 : 1, base)
-  fx.burst(muzzlePos, i === 2 ? 5 : 2, 0xb8b4b0, 1, 0.07, 0.5, -1.5, base.clone().multiplyScalar(1.2))
+  fx.muzzle(muzzlePos, [1, 1, 1.6, 1.7, 0.5, 1.2][i], base)
+  if (i < 4) fx.burst(muzzlePos, i === 2 ? 5 : 2, 0xb8b4b0, 1, 0.07, 0.5, -1.5, base.clone().multiplyScalar(1.2))
   const side = V(Math.cos(player.yaw), 0, -Math.sin(player.yaw))
-  fx.burst(muzzlePos.clone().addScaledVector(base, -0.4), 1, i === 2 ? 0xd8402f : 0xe8b84a, 2.4, 0.06, 1.3, 11, side.multiplyScalar(0.9))
+  if (i < 4) fx.burst(muzzlePos.clone().addScaledVector(base, -0.4), 1, i === 2 ? 0xd8402f : 0xe8b84a, 2.4, 0.06, 1.3, 11, side.multiplyScalar(0.9))
   player.pitch += w.recoil * (0.8 + Math.random() * 0.4)
   player.yaw += (Math.random() - 0.5) * w.recoil * 0.7
   player.recoil = 1
-  player.punch = Math.min(1.6, player.punch + [0.75, 0.42, 1.6][i])
-  player.bloom = Math.min(1, player.bloom + (i === 1 ? 0.13 : 0.35))
-  rumble(i === 2 ? 1 : 0.35, 0.7, i === 2 ? 170 : 60)
+  player.punch = Math.min(1.6, player.punch + [0.75, 0.42, 1.6, 1.6, 0.08, 1.2][i])
+  player.bloom = Math.min(1, player.bloom + (WEAPONS[i].auto ? 0.13 : 0.35))
+  const heavy = i === 2 || i === 3 || i === 5
+  rumble(heavy ? 1 : 0.35, 0.7, heavy ? 170 : 60)
+}
+
+/** 앞쪽 부채꼴 안의 좀비를 모두 태운다. */
+function torch(dir: THREE.Vector3) {
+  const flat = V(dir.x, 0, dir.z).normalize()
+  const inside = (x: number, z: number) => {
+    const to = V(x - player.pos.x, 0, z - player.pos.z)
+    const d = to.length()
+    return d < TORCH.range && (d < 0.9 || to.angleTo(flat) < TORCH.angle) && clearPath(player.pos.x, player.pos.z, x, z)
+  }
+  for (const [n, color] of [[5, 0xff8a2a], [3, 0xffd23a], [1, 0xff4a1a]]) fx.burst(muzzlePos, n, color, 2.6, 0.2, 0.55, -3, dir.clone().multiplyScalar(3.4))
+  for (const e of enemies) {
+    if (e.dead || e.rise > 0.6 || !inside(e.pos.x, e.pos.z)) continue
+    hurtEnemy(e, WEAPONS[4].dmg * run.mods.dmg[4], flat, WEAPONS[4].knock, 'auto', V(e.pos.x, 1.1 * e.type.scale, e.pos.z))
+    e.flash = 0.3 // 연속으로 맞아도 하얗게 뜨지 않게 한다.
+  }
+  for (const g of gas) if (g.live && inside(g.pos.x, g.pos.z)) popGas(g)
+}
+
+function launch(from: THREE.Vector3, dir: THREE.Vector3) {
+  const mesh = new THREE.Mesh(rocketGeo, toon())
+  scene.add(mesh)
+  nades.push({ mesh, pos: from.clone(), vel: dir.clone().multiplyScalar(ROCKET.speed), fuse: 2.5, dmg: WEAPONS[5].dmg * run.mods.dmg[5] })
+}
+function popRocket(n: Nade) {
+  explode(n.pos.clone(), ROCKET.radius, n.dmg!, false)
+  for (const c of [0xff5a7a, 0x58e0ff, 0xffd23a, 0x7df0a0]) fx.burst(n.pos, 14, c, 10, 0.12, 1, 5)
 }
 
 function throwGrenade() {
@@ -714,6 +1288,21 @@ function throwGrenade() {
 function updateNades(dt: number) {
   nades = nades.filter((n) => {
     n.fuse -= dt
+    if (n.dmg) {
+      const dir = tmp.copy(n.vel).normalize().clone()
+      const step = n.vel.length() * dt
+      const t = castShot(n.pos, dir, step + 0.1, 1.3)
+      const hit = t.t < step + 0.1 || t.enemy || enemies.some((e) => !e.dead && e.rise < 0.6 && n.pos.y < 2 * e.type.scale && Math.hypot(e.pos.x - n.pos.x, e.pos.z - n.pos.z) < 0.45 * e.type.scale)
+      n.pos.addScaledVector(dir, hit ? Math.max(0, t.t - 0.1) : step)
+      n.mesh.position.copy(n.pos)
+      n.mesh.lookAt(tmp.copy(n.pos).add(dir))
+      fx.burst(n.pos, 2, 0xffb23a, 1.2, 0.09, 0.4, 2)
+      if (!hit && n.fuse > 0) return true
+      scene.remove(n.mesh)
+      ;(n.mesh.material as THREE.Material).dispose()
+      popRocket(n)
+      return false
+    }
     n.vel.y -= 15 * dt
     let step = n.vel.length() * dt
     const d = tmp.copy(n.vel).normalize().clone()
@@ -794,6 +1383,9 @@ const orbitMeshes = Array.from({ length: 8 }, () => {
   return m
 })
 let zapT = 0
+// 쥐불놀이가 남긴 불길
+let flames: { pos: THREE.Vector3; t: number }[] = []
+let flameT = 0
 let pulseT = 0
 
 /** 둘레의 좀비를 밀쳐 낸다. dmg가 0이면 밀기만 한다. */
@@ -813,7 +1405,22 @@ function shove(radius: number, dmg: number, knock: number) {
 
 function updateSkills(dt: number) {
   if (player.dead) return
-  const { orbit, zap, pulse } = run.skills
+  const { orbit, zap, pulse, trail } = run.skills
+  if (run.mods.regen) run.hp = Math.min(run.maxHp, run.hp + run.mods.regen * dt)
+  if (trail) {
+    const last = flames.at(-1)
+    if (!last || last.pos.distanceTo(player.pos) > 0.9) flames.push({ pos: player.pos.clone(), t: 2 + trail * 0.5 })
+    flames = flames.filter((f) => {
+      if (Math.random() < dt * 22) fx.burst(V(f.pos.x + (Math.random() - 0.5) * 0.9, 0.12, f.pos.z + (Math.random() - 0.5) * 0.9), 1, Math.random() < 0.4 ? 0xffd23a : 0xff7a2a, 0.8, 0.22, 0.6, -4)
+      return (f.t -= dt) > 0
+    })
+    if ((flameT -= dt) <= 0) {
+      flameT = 0.5
+      for (const e of enemies)
+        if (!e.dead && e.rise <= 0 && flames.some((f) => Math.hypot(f.pos.x - e.pos.x, f.pos.z - e.pos.z) < 0.6 + 0.3 * e.type.scale))
+          hurtEnemy(e, 9 + trail * 7, V(), 0, 'auto', V(e.pos.x, 0.6, e.pos.z))
+    }
+  }
   const blades = orbit ? Math.min(8, orbit + 1) : 0
   const reach = 1.75 + orbit * 0.08
   orbitMeshes.forEach((m, i) => {
@@ -869,28 +1476,50 @@ function updateGems(dt: number) {
     const dx = player.pos.x - g.pos.x
     const dz = player.pos.z - g.pos.z
     const d = Math.hypot(dx, dz)
-    if (d < reach || g.pull > 0) {
+    if (d < reach || g.pull > 0 || rest) {
       g.pull = Math.min(22, g.pull + dt * 34)
       const k = Math.min(d, g.pull * dt) / (d || 1)
       g.pos.x += dx * k
       g.pos.z += dz * k
     }
     if (d > 0.55) return true
-    xp += g.xp
+    if (g.cash) {
+      run.cash += g.xp
+      sfx.coin()
+      return false
+    }
+    xp += g.xp * run.mods.xp
     sfx.xp(xpStep++)
     xpStepT = 0.6
     return false
   })
-  gems.forEach((g, i) => {
+  let coins = 0
+  let balls = 0
+  gems.forEach((g) => {
+    if (g.cash) {
+      const big = g.xp >= 5000 * pace
+      m.compose(tmp.set(g.pos.x, 0.3 + Math.sin(g.t * 4) * 0.05, g.pos.z), q.setFromEuler(new THREE.Euler(0, g.t * 4, 0)), tmp2.setScalar(big ? 1.9 : 1))
+      coinMesh.setMatrixAt(coins, m)
+      coinMesh.setColorAt(coins++, c.set(big ? 0x8df0a0 : 0xffd23a))
+      return
+    }
+    const i = balls++
     q.setFromEuler(new THREE.Euler(0, g.t * 3, 0))
     m.compose(tmp.set(g.pos.x, 0.38 + Math.sin(g.t * 4) * 0.07, g.pos.z), q, tmp2.set(1, 1.35, 1).multiplyScalar(g.xp > 5 ? 1.7 : g.xp > 1 ? 1.25 : 1))
     gemMesh.setMatrixAt(i, m)
     gemMesh.setColorAt(i, c.set(g.xp > 5 ? 0xff5a7a : g.xp > 1 ? 0xffd23a : 0x58e0ff))
   })
-  gemMesh.count = gems.length
+  gemMesh.count = balls
+  coinMesh.count = coins
+  coinMesh.instanceMatrix.needsUpdate = true
+  if (coinMesh.instanceColor) coinMesh.instanceColor.needsUpdate = true
   gemMesh.instanceMatrix.needsUpdate = true
   if (gemMesh.instanceColor) gemMesh.instanceColor.needsUpdate = true
-  if (xp >= xpNeed(level) && !player.dead) {
+  if (bonusCards && !player.dead && !winning()) {
+    bonusCards--
+    return openCards()
+  }
+  if (xp >= xpNeed(level) && !player.dead && !winning()) {
     xp -= xpNeed(level)
     level++
     refillMags()
@@ -948,8 +1577,9 @@ function updatePlayer(dt: number, real: number) {
     else sfx.empty()
   }
   let nw = input.weapon >= 0 ? input.weapon : p.weapon
-  if (input.cycle) nw = (p.weapon + input.cycle + 3) % 3
-  if (nw !== p.weapon) {
+  if (input.cycle) do nw = (nw + input.cycle + WEAPONS.length) % WEAPONS.length
+    while (!run.owned[nw])
+  if (nw !== p.weapon && run.owned[nw]) {
     p.weapon = nw
     p.reload = 0
     p.cool = 0.22
@@ -987,6 +1617,7 @@ function updatePlayer(dt: number, real: number) {
   p.raise = damp(p.raise, 0, 10, dt)
   p.punch = damp(p.punch, 0, 13, dt)
   p.hurtT -= real
+  p.safeT -= dt
 
   // 이동
   const mv = V(input.moveX, 0, -input.moveY)
@@ -1049,6 +1680,7 @@ function updatePlayer(dt: number, real: number) {
   })
   rig.mat.emissive.setRGB(Math.max(0, p.hurtT) * 1.6, 0, 0)
 
+  if (rest) return // 상점이 열려 있는 동안에는 updateRest가 안내를 띄운다.
   const pr = $('prompt')
   pr.style.display = target && !busy ? 'block' : 'none'
   if (target) pr.textContent = input.device === 'pad' ? 'A 발차기' : 'F 발차기'
@@ -1065,6 +1697,8 @@ function updateEnemies(dt: number) {
     const s = e.type.scale
     e.flash = damp(e.flash, 0, 14, dt)
     r.mat.emissive.setScalar(e.flash * 0.9)
+    e.slow -= dt
+    if (e.slow > 0) r.mat.emissive.b += 0.35
 
     if (e.dead) {
       e.dead += dt
@@ -1160,6 +1794,7 @@ function updateEnemies(dt: number) {
         tx /= l
         tz /= l
         speed = e.type.speed * DIRECTOR.speed(stage()) * (e.flinch > 0 ? 0.15 : 1)
+        if (e.slow > 0) speed *= 1 - run.mods.frost * (isBoss(e) ? 0.5 : 1)
         // 절뚝거리는 걸음
         if (e.type.key !== 'runner') speed *= 1 + Math.sin(e.step) * 0.45
         e.yaw += angleTo(e.yaw, Math.atan2(-tx, -tz)) * Math.min(1, dt * 8)
@@ -1245,7 +1880,8 @@ function updateItems(dt: number) {
     const dx = player.pos.x - p.pos.x
     const dz = player.pos.z - p.pos.z
     const d = Math.hypot(dx, dz)
-    const full = p.kind > 4 ? false : p.kind === 4 ? run.grenades >= GRENADE.max : p.kind < 3 ? run.reserve[p.kind] >= WEAPONS[p.kind].maxReserve : run.hp >= run.maxHp
+    const ammo = ammoOf(p.kind)
+    const full = ammo >= 0 ? run.reserve[ammo] >= WEAPONS[ammo].maxReserve : p.kind === 4 ? run.grenades >= GRENADE.max : p.kind === 3 && run.hp >= run.maxHp
     if (!full && d < 2.6 * run.mods.magnet) {
       p.pos.x += (dx / d) * dt * 9
       p.pos.z += (dz / d) * dt * 9
@@ -1256,9 +1892,9 @@ function updateItems(dt: number) {
     const got = !full && d < 0.7
     if (got) {
       const at = V(player.pos.x, 2.2, player.pos.z)
-      if (p.kind < 3) {
-        const w = WEAPONS[p.kind]
-        run.reserve[p.kind] = Math.min(w.maxReserve, run.reserve[p.kind] + w.pickup)
+      if (ammo >= 0) {
+        const w = WEAPONS[ammo]
+        run.reserve[ammo] = Math.min(w.maxReserve, run.reserve[ammo] + w.pickup)
         fx.number(at, `${w.name} 탄약 +${w.pickup}`, 'good')
       } else if (p.kind === 4) {
         run.grenades++
@@ -1283,7 +1919,7 @@ function updateItems(dt: number) {
 
 /** 시간에 맞춰 좀비를 내보낸다. */
 function updateDirector(dt: number) {
-  if (player.dead) return
+  if (player.dead || rest || winning()) return
   elapsed += dt
   const min = stage()
   const alive = enemies.filter((e) => !e.dead).length
@@ -1300,10 +1936,12 @@ function updateDirector(dt: number) {
     for (const g of gas) g.live = g.mesh.visible = true
     run.grenades = Math.min(GRENADE.max, run.grenades + 1)
   }
-  if ((bossT -= dt * pace) <= 0) {
+  // 골목대장이 나온 뒤로는 다른 두목이 나오지 않는다. 무한 모드에서는 다시 나온다.
+  if ((endless || bossN < DIRECTOR.kingAt) && (bossT -= dt * pace) <= 0) {
     bossT = DIRECTOR.bossEvery
-    spawn('boss')
-    message('두목이 냄새를 맡았다')
+    const king = ++bossN === DIRECTOR.kingAt
+    spawn(king ? 'king' : 'boss')
+    message(king ? '골목대장이 나타났다' : '두목이 냄새를 맡았다')
     sfx.wave()
   }
 }
@@ -1317,6 +1955,14 @@ function updateCamera(real: number) {
     camera.updateProjectionMatrix()
     return
   }
+  if (state === 'talk' && talker) {
+    const { x, z, ry } = talker
+    camera.position.set(x - Math.sin(ry) * 2.1 + Math.cos(ry) * 0.35, 1.5, z - Math.cos(ry) * 2.1 - Math.sin(ry) * 0.35)
+    camera.lookAt(x, 0.92, z)
+    camera.fov = 48
+    camera.updateProjectionMatrix()
+    return
+  }
   const p = player
   const aimPitch = p.pitch + p.punch * 0.016
   const e = new THREE.Euler(aimPitch, p.yaw, 0, 'YXZ')
@@ -1326,6 +1972,11 @@ function updateCamera(real: number) {
   const dir = off.divideScalar(len)
   const h = rayWorld(pivot, dir, len + 0.25)
   camPos.copy(pivot).addScaledVector(dir, h ? Math.max(0.25, h.t - 0.25) : len)
+  if (inShop) {
+    camPos.x = clamp(camPos.x, ROOM.x - ROOM.w + 0.1, ROOM.x + ROOM.w - 0.1)
+    camPos.z = clamp(camPos.z, -ROOM.d + 0.1, ROOM.d + 0.1)
+    camPos.y = Math.min(camPos.y, ROOM.h - 0.3)
+  }
   camera.position.copy(camPos)
   const s = fx.trauma ** 2
   const n = (k: number) => Math.sin(clock * 61 * k + k * 9) * Math.cos(clock * 37 * k)
@@ -1357,7 +2008,8 @@ function drawMap() {
     c.fill()
   }
   for (const p of pickups) dot(p.pos.x, p.pos.z, 1, '#7df0a0')
-  for (const e of enemies) if (!e.dead) dot(e.pos.x, e.pos.z, e.type.key === 'boss' ? 2.4 : 1, '#ff5a4a')
+  for (const e of enemies) if (!e.dead) dot(e.pos.x, e.pos.z, isBoss(e) ? 2.4 : 1, '#ff5a4a')
+  if (rest) dot(0, 0, 3, '#ffd23a')
   c.setTransform(1, 0, 0, 1, 90, 90)
   c.fillStyle = '#ffd23a'
   c.beginPath()
@@ -1367,6 +2019,7 @@ function drawMap() {
   c.fill()
 }
 
+$('weps').append(...WEAPONS.map((w, i) => Object.assign(document.createElement('span'), { textContent: `${i + 1} ${w.name}` })))
 function updateHud(real: number) {
   updateBossHud()
   const p = player
@@ -1386,15 +2039,22 @@ function updateHud(real: number) {
   $('hpb').style.width = `${clamp(run.hp / run.maxHp, 0, 1) * 100}%`
   $('hpb').style.background = run.hp < run.maxHp * 0.35 ? '#ff5a4a' : '#59d98a'
   $('time').textContent = clockText(elapsed)
+const left = clockText(Math.ceil((bossT + (DIRECTOR.kingAt - 1 - bossN) * DIRECTOR.bossEvery) / pace))
+  $('goal').textContent = inShop ? '' : rest ? `떡볶이 포차가 열렸다. 건너뛰려면 ${input.device === 'pad' ? 'Back' : 'N'}` : won && !endless ? '' : `웨이브 ${wave}, ${endless ? '무한 모드' : bossN >= DIRECTOR.kingAt ? '골목대장을 쓰러뜨려라' : `골목대장까지 ${left}`}`
+  $('cash').textContent = wonText(run.cash)
+  $('map').style.display = $('cross').style.display = inShop ? 'none' : ''
   $('xpb').style.width = `${clamp(xp / xpNeed(level), 0, 1) * 100}%`
   $('ammo').innerHTML = `${p.mag[i]} <small>/ ${i ? run.reserve[i] : '∞'}</small>`
   $('nade').textContent = `수류탄 ${run.grenades}`
   $('ammo').classList.toggle('low', p.mag[i] <= magSize(i) * 0.25)
-  ;[...$('weps').children].forEach((el, k) => el.classList.toggle('on', k === i))
+  ;[...$('weps').children].forEach((el, k) => {
+    el.classList.toggle('on', k === i)
+    ;(el as HTMLElement).hidden = !run.owned[k]
+  })
   $('scoren').textContent = score.toLocaleString()
   $('combo').textContent = combo > 1 ? `${combo} 콤보` : ''
   $('combo').style.opacity = String(clamp(comboT, 0.25, 1))
-  $('wave').innerHTML = `레벨 ${level}<br><small>처치 ${kills}</small>`
+  $('wave').innerHTML = `레벨 ${level}<br><small>처치 ${kills}${run.quest ? `<br>의뢰: ${QUESTS.find((o) => o.kind === run.quest!.kind)!.name} ${run.quest.have}/${run.quest.need}` : ''}</small>`
   drawMap()
   msgT -= real
   $('msg').style.opacity = String(clamp(msgT * 2, 0, 1))
@@ -1407,17 +2067,25 @@ function updateHud(real: number) {
 
 function tick(real: number) {
   pollInput(real)
+  // 패드의 LB, RB는 게임 중에는 무기를 바꾸므로 메뉴에서만 화면 옵션으로 쓴다.
+  const bumper = input.device === 'pad' && (state === 'title' || state === 'pause') ? input.cycle : 0
+  if (input.res || bumper < 0) setLook(retro.res + 1, retro.filter)
+  if (input.filter || bumper > 0) setLook(retro.res, retro.filter + 1)
+  if (state === 'play' && (input.res || input.filter)) message(input.res ? `해상도 ${RES[retro.res].name}` : `필터 ${FILTERS[retro.filter]}`)
   if (state !== 'play') input.kick = false // 메뉴의 A 버튼이 발차기로 이어지지 않게 한다.
   if (state === 'title' || state === 'over') {
-    const n = input.weapon >= 0 ? input.weapon + 1 : clamp(pace + input.nav, 1, 3)
+    const n = input.weapon >= 0 && input.weapon < 3 ? input.weapon + 1 : clamp(pace + input.nav, 1, 3)
     if (n !== pace) {
       setPace(n)
       sfx.ui()
     }
-    if (input.confirm) state === 'title' ? openSelect() : startGame()
-    else if (state === 'over' && input.grenade) openSelect()
+    // 싸우던 중에 누른 키로 결과 화면이 바로 넘어가지 않게 한다.
+    const ready = state === 'title' || performance.now() - overAt > 500
+    if (input.confirm && ready) state === 'title' ? openSelect() : startGame()
+    else if (state === 'over' && ready && input.grenade) openSelect()
+    else if (state === 'over' && ready && input.reload) goEndless()
   } else if (state === 'select') {
-    const n = input.weapon >= 0 ? input.weapon : (charSel + input.nav + CHARS.length) % CHARS.length
+    const n = input.weapon >= 0 && input.weapon < CHARS.length ? input.weapon : (charSel + input.nav + CHARS.length) % CHARS.length
     if (n !== charSel) {
       sfx.ui()
       void pickChar(n)
@@ -1432,24 +2100,30 @@ function tick(real: number) {
       selectCard((cardSel + input.nav + 3) % 3)
       sfx.ui()
     }
-    if (input.weapon >= 0) chooseCard(input.weapon)
+    if (input.weapon >= 0 && input.weapon < 3) chooseCard(input.weapon)
     else if (input.confirm) chooseCard(cardSel)
-  } else if (input.pause) setState('pause')
+  } else if (state === 'talk') updateTalk(real)
+  else if (input.pause) setState('pause')
 
   if (state !== 'pause' && state !== 'cards') {
     const dt = real * fx.timeScale(real)
     clock += dt
     if (state === 'play') {
+      if (inShop) input.fire = input.firePressed = input.aim = input.kick = input.grenade = false
       updatePlayer(dt, real)
-      updateEnemies(dt)
-      updateItems(dt)
-      updateNades(dt)
-      updateDirector(dt)
-      updateSkills(dt)
-      updateGems(dt)
+      if (!inShop) {
+        updateEnemies(dt)
+        updateItems(dt)
+        updateNades(dt)
+        updateDirector(dt)
+        updateSkills(dt)
+        updateGems(dt)
+      }
+      if (rest && state === 'play') updateRest(real)
       comboT -= dt
       if (comboT <= 0) combo = 0
       if (player.dead && (deathT -= real) <= 0) gameOver()
+      else if (winning()) updateWin(real)
     } else if (state === 'title' || state === 'select') {
       rig.root.position.copy(player.pos)
       rig.root.rotation.y = Math.PI + 0.45
@@ -1461,7 +2135,11 @@ function tick(real: number) {
       rig.armL.rotation.set(1, 0, rig.cross)
       guns.forEach((g, i) => (g.visible = i === 1))
     }
+    if (state === 'talk') motion = STILL
+    rig.root.visible = state !== 'talk'
     rig.sync(dt, motion)
+    if (inShop) for (const n of npcs) n.rig.sync(dt, STILL)
+    if (dawn > 0 || winning()) setDawn(winning() ? Math.min(1, dawn + real * 0.3) : Math.max(0, dawn - real * 0.5))
     updateCamera(real)
     updateBars()
     fx.update(dt, real, camera)
@@ -1469,6 +2147,7 @@ function tick(real: number) {
   }
   updateLamps(player.pos, real)
   cartLight.intensity = 45 + Math.sin(clock * 13) * 2
+  cartLight.position.x = inShop ? ROOM.x : 0
   moon.target.position.set(player.pos.x, 0, player.pos.z)
   moon.position.set(player.pos.x + 9, 26, player.pos.z + 7)
 }
@@ -1478,7 +2157,7 @@ let last = performance.now()
 renderer.setAnimationLoop((now) => {
   tick(Math.min(0.05, (now - last) / 1000))
   last = now
-  renderer.render(scene, camera)
+  retro.render(scene, camera)
 })
 
 if (import.meta.env.DEV)
@@ -1492,6 +2171,9 @@ if (import.meta.env.DEV)
         scene.add(mesh)
         pickups.push({ mesh, pos: player.pos.clone().add(V(1.2, 0, -1.6)), kind, life: 25 })
       },
+      openCards, get cards() { return cardPicks.map((c) => c.name) }, set level(v: number) { level = v },
+      hurtPlayer, startRest, get rest() { return rest }, get inShop() { return inShop }, get npcs() { return npcs }, get wave() { return wave },
+      get flames() { return flames }, get nades() { return nades },
       get run() { return run },
       get enemies() { return enemies },
       get level() { return level },

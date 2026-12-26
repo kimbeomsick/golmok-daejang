@@ -263,7 +263,7 @@ function canvasTex(w: number, h: number, draw: (c: CanvasRenderingContext2D) => 
 
 const FONT = '"Apple SD Gothic Neo","Malgun Gothic",sans-serif'
 
-function sign(text: string, bg: string, fg: string, vertical = false) {
+export function sign(text: string, bg: string, fg: string, vertical = false) {
   const [w, h] = vertical ? [64, 256] : [256, 64]
   const tex = canvasTex(w, h, (c) => {
     c.fillStyle = bg

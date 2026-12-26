@@ -16,13 +16,20 @@ export interface Weapon {
   knock: number
   shake: number
   pickup: number
+  pierce?: boolean // 좀비를 뚫고 지나간다
 }
 
 export const WEAPONS: Weapon[] = [
   { name: '권총', dmg: 30, rate: 5.5, auto: false, mag: 12, reserve: Infinity, maxReserve: Infinity, pellets: 1, spread: 0.005, recoil: 0.022, reload: 1.1, knock: 2.5, shake: 0.22, pickup: 14 },
   { name: '돌격소총', dmg: 19, rate: 10, auto: true, mag: 30, reserve: 90, maxReserve: 210, pellets: 1, spread: 0.013, recoil: 0.013, reload: 1.7, knock: 1.6, shake: 0.17, pickup: 28 },
   { name: '샷건', dmg: 17, rate: 1.25, auto: false, mag: 6, reserve: 18, maxReserve: 42, pellets: 8, spread: 0.055, recoil: 0.07, reload: 2.1, knock: 3, shake: 0.55, pickup: 6 },
+  // 여기부터는 상점에서 산다.
+  { name: '사냥총', dmg: 150, rate: 1.15, auto: false, mag: 5, reserve: 20, maxReserve: 35, pellets: 1, spread: 0.002, recoil: 0.06, reload: 2, knock: 6, shake: 0.5, pickup: 5, pierce: true },
+  { name: '가스 토치', dmg: 14, rate: 9, auto: true, mag: 60, reserve: 120, maxReserve: 240, pellets: 0, spread: 0.03, recoil: 0.002, reload: 1.9, knock: 0.5, shake: 0.04, pickup: 40 },
+  { name: '폭죽 발사기', dmg: 170, rate: 1.5, auto: false, mag: 4, reserve: 12, maxReserve: 24, pellets: 0, spread: 0.01, recoil: 0.05, reload: 2.3, knock: 8, shake: 0.4, pickup: 4 },
 ]
+export const TORCH = { range: 5.4, angle: 0.4 }
+export const ROCKET = { radius: 3.4, speed: 21 }
 
 export const GRENADE = { start: 3, max: 5, fuse: 1.25, radius: 4.8, dmg: 280 }
 
@@ -35,16 +42,18 @@ export interface EnemyType {
   scale: number
   score: number
   xp: number
+  cash: number // 떨어뜨리는 돈. 난이도 배속만큼 곱한다.
   stagger: number // 누적 피해가 이 값을 넘으면 비틀거린다
   ranged?: boolean
 }
 
 export const ENEMIES: Record<string, EnemyType> = {
-  thug: { key: 'thug', species: 'raccoon', hp: 60, speed: 2.35, dmg: 10, scale: 1, xp: 1, score: 100, stagger: 50 },
-  runner: { key: 'runner', species: 'cat', hp: 40, speed: 4.2, dmg: 7, scale: 0.88, xp: 1, score: 130, stagger: 28 },
-  thrower: { key: 'thrower', species: 'rabbit', hp: 55, speed: 2.3, dmg: 9, scale: 0.95, xp: 2, score: 160, stagger: 40, ranged: true },
-  tank: { key: 'tank', species: 'bear', hp: 300, speed: 1.95, dmg: 24, scale: 1.4, xp: 6, score: 400, stagger: 170 },
-  boss: { key: 'boss', species: 'bear', hp: 1500, speed: 2.5, dmg: 32, scale: 1.95, xp: 40, score: 2000, stagger: 420 },
+  thug: { key: 'thug', species: 'raccoon', hp: 60, speed: 2.35, dmg: 10, scale: 1, xp: 1, cash: 1000, score: 100, stagger: 50 },
+  runner: { key: 'runner', species: 'cat', hp: 40, speed: 4.2, dmg: 7, scale: 0.88, xp: 1, cash: 1200, score: 130, stagger: 28 },
+  thrower: { key: 'thrower', species: 'rabbit', hp: 55, speed: 2.3, dmg: 9, scale: 0.95, xp: 2, cash: 1500, score: 160, stagger: 40, ranged: true },
+  tank: { key: 'tank', species: 'bear', hp: 300, speed: 1.95, dmg: 24, scale: 1.4, xp: 6, cash: 5000, score: 400, stagger: 170 },
+  boss: { key: 'boss', species: 'bear', hp: 1500, speed: 2.5, dmg: 32, scale: 1.95, xp: 40, cash: 25000, score: 2000, stagger: 420 },
+  king: { key: 'king', species: 'bear', hp: 2600, speed: 2.6, dmg: 36, scale: 2.2, xp: 40, cash: 0, score: 10000, stagger: 520 },
 }
 
 /** 시간(분)에 따른 등장 규칙. */
@@ -55,6 +64,7 @@ export const DIRECTOR = {
   speed: (min: number) => Math.min(1.3, 1 + min * 0.025),
   swarmEvery: 60,
   bossEvery: 180,
+  kingAt: 3, // 몇 번째 두목이 골목대장인지. 쓰러뜨리면 클리어다.
   pick(min: number) {
     const r = Math.random()
     if (min > 2.5 && r < 0.07) return 'tank'
@@ -77,10 +87,17 @@ export interface Mods {
   leech: number
   boom: number
   magnet: number
+  regen: number // 초당 회복량
+  armor: number // 받는 피해 배율
+  crit: number // 두 배 피해가 날 확률
+  frost: number // 맞은 좀비가 느려지는 비율
+  xp: number
+  revive: number // 남은 부활 횟수
 }
 
 export const newMods = (): Mods => ({
-  dmg: [1, 1, 1], rate: 1, mag: 1, reload: 1, head: 2.2, kick: 1, speed: 1, loot: 1, leech: 0, boom: 0, magnet: 1,
+  dmg: WEAPONS.map(() => 1), rate: 1, mag: 1, reload: 1, head: 2.2, kick: 1, speed: 1, loot: 1, leech: 0, boom: 0, magnet: 1,
+  regen: 0, armor: 1, crit: 0, frost: 0, xp: 1, revive: 0,
 })
 
 export interface RunState {
@@ -88,7 +105,14 @@ export interface RunState {
   maxHp: number
   hp: number
   /** 자동으로 공격하는 능력의 단계. 0이면 아직 없다. */
-  skills: { orbit: number; zap: number; pulse: number }
+  skills: { orbit: number; zap: number; pulse: number; trail: number }
+  /** 무기를 가지고 있는지 */
+  owned: boolean[]
+  cash: number
+  /** 상점에서 산 강화 카드 수 */
+  bought: number
+  /** 갑옷 기사의 의뢰 */
+  quest: { kind: 'head' | 'kick' | 'combo'; need: number; have: number } | null
   reserve: number[]
   grenades: number
 }
@@ -98,6 +122,8 @@ export interface Upgrade {
   name: string
   desc: string
   apply: (s: RunState) => void
+  /** 카드가 나올 조건 */
+  when?: (s: RunState) => boolean
 }
 
 export const UPGRADES: Upgrade[] = [
@@ -119,4 +145,20 @@ export const UPGRADES: Upgrade[] = [
   { icon: '국물', name: '매운 떡볶이 국물', desc: '주기적으로 사방의 좀비를 밀쳐 낸다. 고를수록 넓고 세진다', apply: (s) => (s.skills.pulse += 1) },
   { icon: '자석', name: '동네 마당발', desc: '구슬과 아이템을 끌어당기는 거리 +45%', apply: (s) => (s.mods.magnet *= 1.45) },
   { icon: '탄약', name: '탄약 상자', desc: '모든 예비 탄약을 가득 채운다', apply: (s) => WEAPONS.forEach((w, i) => (s.reserve[i] = w.maxReserve)) },
+  { icon: '회복', name: '할머니 보약', desc: '체력이 1초에 0.6씩 회복된다', apply: (s) => (s.mods.regen += 0.6) },
+  { icon: '방어', name: '겹겹이 내복', desc: '받는 피해 -15%', apply: (s) => (s.mods.armor *= 0.85) },
+  { icon: '치명', name: '한 방 인생', desc: '모든 공격이 12% 확률로 두 배 피해를 준다', when: (s) => s.mods.crit < 0.6, apply: (s) => (s.mods.crit += 0.12) },
+  { icon: '냉기', name: '팥빙수', desc: '맞은 좀비가 1.5초 동안 25% 느려진다', when: (s) => s.mods.frost < 0.7, apply: (s) => (s.mods.frost += 0.25) },
+  { icon: '공부', name: '야간 자율 학습', desc: '경험치 +20%', apply: (s) => (s.mods.xp *= 1.2) },
+  { icon: '부활', name: '엄마의 부름', desc: '쓰러지면 체력 절반으로 한 번 일어난다', when: (s) => !s.mods.revive, apply: (s) => (s.mods.revive = 1) },
+  { icon: '불길', name: '쥐불놀이', desc: '지나간 자리에 불길이 남는다. 고를수록 뜨겁고 오래 탄다', apply: (s) => (s.skills.trail += 1) },
+  { icon: '사냥총', name: '멧돼지 사냥꾼', desc: '사냥총 피해 +35%', when: (s) => s.owned[3], apply: (s) => (s.mods.dmg[3] *= 1.35) },
+  { icon: '토치', name: '화력 조절 실패', desc: '가스 토치 피해 +35%', when: (s) => s.owned[4], apply: (s) => (s.mods.dmg[4] *= 1.35) },
+  { icon: '폭죽', name: '불꽃 축제', desc: '폭죽 발사기 피해 +35%', when: (s) => s.owned[5], apply: (s) => (s.mods.dmg[5] *= 1.35) },
 ]
+
+export const QUESTS = [
+  { kind: 'head', name: '헤드샷 처치', need: 12, ask: '헤드샷으로 좀비 열두 마리를 잡아' },
+  { kind: 'kick', name: '발차기 처치', need: 5, ask: '발차기로 좀비 다섯 마리를 끝내' },
+  { kind: 'combo', name: '콤보', need: 25, ask: '25 콤보를 이어' },
+] as const

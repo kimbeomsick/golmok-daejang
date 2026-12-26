@@ -66,8 +66,14 @@ function tone(from: number, to: number, dur: number, gain: number, type: Oscilla
 
 export const sfx = {
   shoot(weapon: number) {
+    if (weapon === 4) return noise(0.16, 1500, 0.4, 'bandpass')
+    if (weapon === 5) {
+      tone(180, 60, 0.16, 0.9, 'sine')
+      noise(0.45, 2600, 0.45, 'bandpass')
+      return tone(700, 2100, 0.4, 0.1, 'sine', 0.05)
+    }
     // 날카로운 파열음, 묵직한 저음, 골목 벽에 부딪혀 돌아오는 울림을 겹친다.
-    const [crack, body, sub, tail] = [[0.95, 0.8, 0.9, 0.16], [0.8, 0.7, 0.8, 0.1], [1.2, 1.3, 1.5, 0.3]][weapon]
+    const [crack, body, sub, tail] = [[0.95, 0.8, 0.9, 0.16], [0.8, 0.7, 0.8, 0.1], [1.2, 1.3, 1.5, 0.3], [1.4, 1.2, 1.3, 0.42]][weapon]
     noise(0.035, 3800, crack, 'highpass')
     noise(weapon === 2 ? 0.3 : 0.13, weapon === 2 ? 2600 : 3600, body)
     tone(weapon === 2 ? 150 : 210, 34, weapon === 2 ? 0.34 : 0.15, sub, 'sine')
@@ -118,6 +124,7 @@ export const sfx = {
     const f = 700 * Math.pow(2, Math.min(step, 12) / 12)
     tone(f, f, 0.06, 0.09, 'triangle')
   },
+  coin: () => tone(1320, 1760, 0.07, 0.08, 'triangle'),
   zap() {
     noise(0.16, 4200, 0.5, 'highpass')
     tone(1400, 120, 0.16, 0.25, 'sawtooth')

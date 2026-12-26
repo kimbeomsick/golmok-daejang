@@ -19,6 +19,12 @@ export const input = {
   nav: 0,
   weapon: -1,
   cycle: 0,
+  navY: 0, // 메뉴에서 아래가 +
+  use: false, // 말 걸기, 들어가기
+  next: false, // 상점을 건너뛰고 다음 웨이브
+  back: false,
+  res: false, // 해상도 바꾸기
+  filter: false, // 화면 필터 바꾸기
 }
 
 const keys = new Set<string>()
@@ -76,8 +82,14 @@ export function pollInput(dt: number) {
   input.pause = pressed.has('KeyP') || pressed.has('Escape')
   input.confirm = pressed.has('Enter') || pressed.has('Space')
   input.nav = (pressed.has('ArrowRight') ? 1 : 0) - (pressed.has('ArrowLeft') ? 1 : 0)
-  input.weapon = ['Digit1', 'Digit2', 'Digit3'].findIndex((c) => pressed.has(c))
+  input.weapon = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6'].findIndex((c) => pressed.has(c))
   input.cycle = wheel
+  input.navY = (pressed.has('ArrowDown') ? 1 : 0) - (pressed.has('ArrowUp') ? 1 : 0)
+  input.use = pressed.has('KeyE')
+  input.next = pressed.has('KeyN')
+  input.back = pressed.has('Escape')
+  input.res = pressed.has('KeyV')
+  input.filter = pressed.has('KeyB')
 
   const pad = navigator.getGamepads().find((p) => p?.connected && p.mapping === 'standard')
   if (pad) {
@@ -100,6 +112,10 @@ export function pollInput(dt: number) {
       input.confirm = hit(0)
       input.turn = hit(13)
       input.pause = hit(9)
+      input.navY = (hit(13) ? 1 : 0) - (hit(12) ? 1 : 0)
+      input.use = hit(0)
+      input.next = hit(8)
+      input.back = hit(1)
       input.nav = (hit(15) ? 1 : 0) - (hit(14) ? 1 : 0)
       input.cycle = (hit(5) ? 1 : 0) - (hit(4) ? 1 : 0)
     }
