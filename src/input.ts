@@ -21,6 +21,7 @@ export const input = {
   cycle: 0,
   navY: 0, // 메뉴에서 아래가 +
   use: false, // 말 걸기, 들어가기
+  skill: false, // 고유 기술
   next: false, // 상점을 건너뛰고 다음 웨이브
   back: false,
   res: false, // 해상도 바꾸기
@@ -91,6 +92,7 @@ export function pollInput(dt: number) {
   input.cycle = wheel
   input.navY = (pressed.has('ArrowDown') ? 1 : 0) - (pressed.has('ArrowUp') ? 1 : 0)
   input.use = pressed.has('KeyE')
+  input.skill = pressed.has('KeyE')
   input.next = pressed.has('KeyN')
   input.back = pressed.has('Escape')
   input.res = pressed.has('KeyV')
@@ -119,6 +121,7 @@ export function pollInput(dt: number) {
       input.pause = hit(9)
       input.navY = (hit(13) ? 1 : 0) - (hit(12) ? 1 : 0)
       input.use = hit(0)
+      input.skill = hit(12)
       input.next = hit(8)
       input.back = hit(1)
       input.nav = (hit(15) ? 1 : 0) - (hit(14) ? 1 : 0)

@@ -1,8 +1,9 @@
 import * as THREE from 'three'
 import { sfx, unlockAudio } from './audio'
-import { DIRECTOR, ENEMIES, GRENADE, QUESTS, ROCKET, TORCH, UPGRADES, WEAPONS, newMods, xpNeed, type EnemyType, type RunState } from './data'
+import { BOSSES, CHARGE, DIRECTOR, ENEMIES, EVENTS as SURPRISE, EVENT_NAMES, EVOS, GRENADE, QUESTS, ROCKET, SKILLS, SLAM, TORCH, UPGRADES, WEAPONS, newMods, xpNeed, type BossMove, type EnemyType, type EventKind, type RunState, type Upgrade } from './data'
 import { Fx } from './fx'
 import { input, pollInput, rumble } from './input'
+import { BANK_RATE, CHAR_PRICE, PERKS, PERK_MAX, perkPrice, save, store } from './save'
 import { FILTERS, RES, Retro } from './retro'
 import { CORDELIA, GOTH, KNIGHT, RAVEN, ROOM, STALLS, STAND_IN, SUNNY, VOICES, buildRoom, goodsOf, nameSign, rollStock, won as wonText } from './shop'
 import { MUZZLE, buildGuns, buildRig, cone, cyl, furColor, toon, weld, type Rig } from './rig'
@@ -37,15 +38,22 @@ scene.add(moon, moon.target)
 
 /** 0은 밤, 1은 클리어한 뒤의 아침 */
 let dawn = 0
-function setDawn(k: number) {
-  if (k === dawn) return
-  dawn = k
-  const mix = (c: THREE.Color, night: number, day: number) => c.set(night).lerp(new THREE.Color(day), k)
-  mix(scene.background as THREE.Color, 0x232a4d, 0xf6a978)
-  mix(scene.fog!.color, 0x232a4d, 0xf6a978)
+// 돌발 상황 때문에 어두워지거나 안개가 낀 정도. 0이면 평소와 같다.
+let dark = 0
+let mist = 0
+let lit = ''
+function updateLight() {
+  const key = `${dawn},${dark},${mist}`
+  if (key === lit) return
+  lit = key
+  const mix = (c: THREE.Color, night: number, day: number) => c.set(night).lerp(new THREE.Color(day), dawn)
+  const fogColor = new THREE.Color(0x626b8c)
+  for (const c of [scene.background as THREE.Color, scene.fog!.color]) mix(c, 0x232a4d, 0xf6a978).multiplyScalar(1 - dark * 0.6).lerp(fogColor, mist)
   mix(hemi.color, 0x93a4e8, 0xffd9c0)
   mix(moon.color, 0xb9c8ff, 0xffc890)
-  moon.intensity = 1.9 + k * 1.3
+  hemi.intensity = 1.5 * (1 - dark * 0.6)
+  moon.intensity = (1.9 + dawn * 1.3) * (1 - dark * 0.7)
+  Object.assign(scene.fog!, { near: lerp(14, 3, mist), far: lerp(52, 15, mist) })
 }
 const { cartLight, updateLamps } = buildWorld(scene)
 const fx = new Fx(scene, $('fx'))
@@ -94,12 +102,12 @@ const player = {
   pos: V(0, 0, 3.4), vel: V(), yaw: 0, pitch: 0, face: 0, turnLeft: 0,
   aim: 0, weapon: 0, cool: 0, reload: 0, reloadMax: 1, mag: [0, 0, 0],
   bloom: 0, kickT: 0, kicked: false, recoil: 0, step: 0, raise: 0, hurtT: 0, queued: 0, dead: false,
-  punch: 0, throwT: 0, safeT: 0,
+  punch: 0, throwT: 0, safeT: 0, skillT: 0, skillCd: 0,
 }
 const STILL: Motion = { speed: 0, dir: 0, turn: 0, aim: 0, kick: 0 }
 let motion = STILL
 let run: RunState
-const magSize = (w: number) => Math.round(WEAPONS[w].mag * run.mods.mag)
+const magSize = (w: number) => Math.round(run.guns[w].mag * run.mods.mag)
 /** 예비 탄약을 쓰지 않고 모든 총의 탄창을 채운다. */
 function refillMags() {
   player.mag = WEAPONS.map((_, i) => magSize(i))
@@ -107,8 +115,10 @@ function refillMags() {
 }
 
 function newRun() {
-  run = { mods: newMods(), maxHp: 100, hp: 100, skills: { orbit: 0, zap: 0, pulse: 0, trail: 0 }, owned: WEAPONS.map((_, i) => i < 3), cash: 0, bought: 0, quest: null, reserve: WEAPONS.map((w) => w.reserve), grenades: GRENADE.start }
-  Object.assign(player, { yaw: 0, pitch: 0, face: 0, turnLeft: 0, weapon: 0, cool: 0, reload: 0, kickT: 0, bloom: 0, recoil: 0, punch: 0, throwT: 0, safeT: 0, dead: false, mag: WEAPONS.map((w) => w.mag) })
+  run = { mods: newMods(), maxHp: 100, hp: 100, skills: { orbit: 0, zap: 0, pulse: 0, trail: 0 }, guns: WEAPONS.map((w) => ({ ...w })), evolved: WEAPONS.map(() => false), picks: [], owned: WEAPONS.map((_, i) => i === 0 || i === SKILLS[charSel].gun), cash: 0, earned: 0, banked: 0, bought: 0, quest: null, reserve: WEAPONS.map((w) => w.reserve), grenades: GRENADE.start }
+  Object.assign(player, { yaw: 0, pitch: 0, face: 0, turnLeft: 0, weapon: SKILLS[charSel].gun, cool: 0, reload: 0, kickT: 0, bloom: 0, recoil: 0, punch: 0, throwT: 0, safeT: 0, skillT: 0, skillCd: 0, dead: false, mag: WEAPONS.map((w) => w.mag) })
+  PERKS.forEach((p, i) => p.apply(run, save.perks[i]))
+  for (const g of guns) (g.material as THREE.MeshToonMaterial).emissive.set(0)
   player.pos.set(0, 0, 3.4)
   player.vel.set(0, 0, 0)
   rig.body.rotation.set(0, 0, 0)
@@ -124,6 +134,9 @@ interface Enemy {
   windup: number; cool: number; step: number; dead: number; spin: number
   rise: number; orbitT: number
   flinch: number; twist: number; tilt: number; slow: number
+  // 두목의 기술. on이 아니면 준비 동작이다.
+  moves: BossMove[]; moveT: number; weak: number
+  move: { kind: BossMove; on: boolean; t: number; dir: THREE.Vector3; at: THREE.Vector3; last: THREE.Vector3; step: number; stuck: number } | null
 }
 interface Nade { mesh: THREE.Mesh; pos: THREE.Vector3; vel: THREE.Vector3; fuse: number; dmg?: number } // dmg가 있으면 닿는 순간 터지는 폭죽이다.
 interface Shot { mesh: THREE.Mesh; pos: THREE.Vector3; vel: THREE.Vector3; dmg: number; life: number }
@@ -228,6 +241,7 @@ function spawn(key: string) {
     type, rig: r, pos: V(sx + Math.random() - 0.5, 0, sz + Math.random() - 0.5), vel: V(),
     hp, maxHp: hp, yaw: Math.random() * 6, stagger: 0, hurt: 0, flash: 0,
     windup: 0, cool: 0.5, step: Math.random() * 6, dead: 0, spin: 0, rise: 1, orbitT: 0,
+    moves: key === 'king' ? [...bossOrder] : key === 'boss' ? [bossOrder[bossN % 3]] : [], moveT: 2.5, weak: 0, move: null,
     flinch: 0, slow: 0, twist: 0, tilt: (Math.random() - 0.5) * 0.7,
   })
   if (Math.random() < 0.3) sfx.growl()
@@ -298,11 +312,15 @@ let bossHtml = ''
 function updateBossHud() {
   const html = enemies
     .filter((e) => isBoss(e) && !e.dead)
-    .map((e) => `<div>${e.type.key === 'king' ? '골목대장' : '두목 좀비'} ${Math.ceil(e.hp).toLocaleString()} / ${Math.ceil(e.maxHp).toLocaleString()}<div class="bar"><b style="width:${clamp(e.hp / e.maxHp, 0, 1) * 100}%"></b></div></div>`)
+    .map((e) => `<div>${e.type.key === 'king' ? '골목대장' : BOSSES[e.moves[0]].name} ${Math.ceil(e.hp).toLocaleString()} / ${Math.ceil(e.maxHp).toLocaleString()}<div class="bar"><b style="width:${clamp(e.hp / e.maxHp, 0, 1) * 100}%"></b></div><small>${e.weak > 0 ? '지금이다! 피해 1.5배' : e.type.key === 'king' ? '세 두목의 기술을 모두 쓴다. 약점도 같다' : BOSSES[e.moves[0]].hint}</small></div>`)
     .join('')
   if (html !== bossHtml) $('boss').innerHTML = bossHtml = html
 }
 
+const earn = (n: number) => {
+  run.cash += n
+  run.earned += n
+}
 function dropGem(at: THREE.Vector3, xp: number, cash = false) {
   if (gems.length >= GEM_MAX) {
     // 자리가 없으면 이미 떨어진 같은 종류에 합친다.
@@ -352,6 +370,10 @@ const winning = () => won && !endless
 let wave = 1
 let rest = false // 웨이브가 끝나 상점이 열려 있다.
 let inShop = false
+let bossOrder: BossMove[] = []
+let event: EventKind | null = null
+let eventT = 0 // 돌발 상황이 시작되거나 끝날 때까지 남은 시간
+let eventBag: EventKind[] = []
 let bonusCards = 0 // 의뢰를 끝내고 받을 카드 수
 let score = 0
 let kills = 0
@@ -390,8 +412,15 @@ document.querySelectorAll<HTMLButtonElement>('.pace button').forEach((b) => (b.o
 }))
 setPace(clamp(Math.round(Number(localStorage.getItem('alley-pace'))) || 1, 1, 3))
 
+function toggleHelp() {
+  $('help').hidden = !$('help').hidden
+  sfx.ui()
+}
+const showPurse = () => ($('purse').textContent = save.bank ? `저금통 ${wonText(save.bank)}` : '')
+showPurse()
 function setState(s: State) {
   state = s
+  if (s === 'title') showPurse()
   for (const id of ['title', 'select', 'cards', 'talk', 'pause', 'over']) $(id).classList.toggle('on', id === s)
   $('hud').classList.toggle('on', s !== 'title' && s !== 'select' && s !== 'talk' && !(s === 'over' && winning()))
   if (s === 'play') lockMouse()
@@ -435,14 +464,14 @@ async function loadChar(i: number) {
 async function pickChar(i: number) {
   charSel = i
   charReady = false
-  localStorage.setItem('alley-char', String(i))
-  const cards = [...$('chars').children]
-  cards.forEach((c, k) => c.classList.toggle('sel', k === i))
-  const note = cards[i].querySelector('span')!
+  selectItem(i)
+  if (save.open[i]) localStorage.setItem('alley-char', String(i))
+  showSelect()
+  const note = $('chars').children[i].querySelector('span')!
   note.textContent = '불러오는 중'
   try {
     const next = await loadChar(i)
-    note.textContent = CHARS[i].desc
+    note.textContent = charNote(i)
     if (charSel !== i) return // 그사이 다른 캐릭터를 골랐다.
     useRig(next)
     charReady = true
@@ -451,28 +480,85 @@ async function pickChar(i: number) {
     note.textContent = '불러오지 못했다. 다시 눌러라'
   }
 }
+const charNote = (i: number) => (save.open[i] ? CHARS[i].desc : `저금 ${wonText(CHAR_PRICE[i])}으로 연다`)
+
+// 선택창에서 고른 칸. 앞쪽은 캐릭터, 뒤쪽은 영구 강화다.
+let itemSel = 0
+function selectItem(i: number) {
+  itemSel = i
+  ;[...$('chars').children, ...$('perks').children].forEach((c, k) => c.classList.toggle('sel', k === i || k === charSel))
+}
+function showSelect() {
+  const skill = SKILLS[charSel]
+  $('charinfo').textContent = `시작 무기: 권총, ${WEAPONS[skill.gun].name}\n${skill.name}: ${skill.desc}`
+  $('bank').textContent = `저금통 ${wonText(save.bank)}. 한 판에서 번 돈의 10%가 쌓인다`
+  $('go').textContent = save.open[charSel] ? '이 캐릭터로 시작 (Enter / A)' : `${wonText(CHAR_PRICE[charSel])}으로 열기 (Enter / A)`
+  ;[...$('chars').children].forEach((c, i) => c.classList.toggle('lock', !save.open[i]))
+  ;[...$('perks').children].forEach((b, i) => {
+    const n = save.perks[i]
+    b.replaceChildren(`${PERKS[i].name} ${n}/${PERK_MAX}`, Object.assign(document.createElement('small'), { textContent: `${PERKS[i].desc}${n < PERK_MAX ? `, ${wonText(perkPrice(n))}` : ', 끝까지 올렸다'}` }))
+    b.classList.toggle('full', n >= PERK_MAX || save.bank < perkPrice(n))
+  })
+}
+/** 저금으로 산다. 모자라면 false */
+function spend(price: number) {
+  if (save.bank < price) {
+    sfx.empty()
+    return false
+  }
+  save.bank -= price
+  sfx.pickup()
+  return true
+}
+function buyPerk(i: number) {
+  if (save.perks[i] >= PERK_MAX) return sfx.empty()
+  if (!spend(perkPrice(save.perks[i]))) return
+  save.perks[i]++
+  store()
+  showSelect()
+}
 $('chars').replaceChildren(...CHARS.map((c, i) => {
   const b = document.createElement('button')
   b.className = 'card'
-  b.append(Object.assign(document.createElement('strong'), { textContent: c.name }), Object.assign(document.createElement('span'), { textContent: c.desc }))
+  b.append(Object.assign(document.createElement('strong'), { textContent: c.name }), Object.assign(document.createElement('span'), { textContent: charNote(i) }))
   b.onclick = () => {
+    b.blur() // Enter가 이 버튼을 다시 누르지 않게 한다.
     sfx.ui()
     void pickChar(i)
   }
   return b
 }))
-void pickChar(clamp(Math.round(Number(localStorage.getItem('alley-char'))) || 0, 0, CHARS.length - 1))
+$('perks').replaceChildren(...PERKS.map((_, i) => {
+  const b = document.createElement('button')
+  b.onclick = () => {
+    b.blur()
+    selectItem(CHARS.length + i)
+    buyPerk(i)
+  }
+  return b
+}))
+const lastChar = clamp(Math.round(Number(localStorage.getItem('alley-char'))) || 0, 0, CHARS.length - 1)
+void pickChar(save.open[lastChar] ? lastChar : 0)
 
 function openSelect() {
   unlockAudio()
   sfx.ui()
   clearField()
   selectAt = performance.now()
+  selectItem(charSel)
+  showSelect()
   setState('select')
 }
 function confirmChar() {
   // 시작 버튼을 누른 입력이 바로 확정으로 이어지지 않게 한다.
-  if (charReady && performance.now() - selectAt > 250) startGame()
+  if (!charReady || performance.now() - selectAt < 250) return
+  if (save.open[charSel]) return startGame()
+  if (!spend(CHAR_PRICE[charSel])) return
+  save.open[charSel] = true
+  store()
+  localStorage.setItem('alley-char', String(charSel))
+  $('chars').children[charSel].querySelector('span')!.textContent = charNote(charSel)
+  showSelect()
 }
 
 function clearField() {
@@ -493,7 +579,11 @@ function clearField() {
   bossT = DIRECTOR.bossEvery
   bossN = 0
   won = endless = false
-  setDawn(0)
+  dawn = 0
+  event = null
+  eventT = SURPRISE.at
+  eventBag = []
+  bossOrder = (Object.keys(BOSSES) as BossMove[]).sort(() => Math.random() - 0.5)
   orbitMeshes.forEach((m) => (m.visible = false))
   for (const g of gas) g.live = g.mesh.visible = true
   gemMesh.count = coinMesh.count = 0
@@ -520,7 +610,10 @@ let cardAt = 0
 function openCards() {
   cardAt = performance.now()
   sfx.clear()
-  cardPicks = UPGRADES.filter((u) => u.when?.(run) ?? true).sort(() => Math.random() - 0.5).slice(0, 3)
+  // 재료를 모은 무기가 있으면 첫 칸에 진화 카드를 넣는다.
+  const evo = wave > 1 ? EVOS.findIndex((v, i) => run.owned[i] && !run.evolved[i] && run.picks.includes(v.need)) : -1
+  const evoCard: Upgrade[] = evo < 0 ? [] : [{ icon: '진화', name: EVOS[evo].name, desc: `${WEAPONS[evo].name} 진화. ${EVOS[evo].desc}`, apply: () => evolve(evo) }]
+  cardPicks = [...evoCard, ...UPGRADES.filter((u) => u.when?.(run) ?? true).sort(() => Math.random() - 0.5)].slice(0, 3)
   cardSel = 0
   $('row').replaceChildren(
     ...cardPicks.map((u, i) => {
@@ -533,6 +626,8 @@ function openCards() {
       const desc = document.createElement('span')
       desc.textContent = u.desc
       b.append(tag, name, desc)
+      const mat = EVOS.findIndex((v, k) => v.need === u.name && run.owned[k] && !run.evolved[k])
+      if (mat >= 0 && !run.picks.includes(u.name)) b.append(Object.assign(document.createElement('small'), { textContent: `${WEAPONS[mat].name} 진화 재료` }))
       b.onclick = () => chooseCard(i)
       b.onmouseenter = () => selectCard(i)
       return b
@@ -540,6 +635,13 @@ function openCards() {
   )
   setState('cards')
   selectCard(0)
+}
+function evolve(i: number) {
+  run.evolved[i] = true
+  Object.assign(run.guns[i], EVOS[i].stats, { name: EVOS[i].name })
+  ;(guns[i].material as THREE.MeshToonMaterial).emissive.set(0x5a3600) // 금빛으로 달아오른다.
+  player.weapon = i
+  message(EVOS[i].name)
 }
 function selectCard(i: number) {
   cardSel = i
@@ -549,6 +651,7 @@ function chooseCard(i: number) {
   // 쏘던 중에 카드가 떠서 잘못 눌리는 것을 막는다.
   if (state !== 'cards' || performance.now() - cardAt < 450) return
   cardPicks[i].apply(run)
+  run.picks.push(cardPicks[i].name)
   refillMags() // 탄창 카드를 골랐으면 늘어난 만큼 채운다.
   sfx.pickup()
   // 카드를 고른 직후 포위당하지 않게 둘레를 밀쳐 낸다.
@@ -564,6 +667,11 @@ function gameOver() {
     localStorage.setItem(bestKey(), JSON.stringify(best))
     showBest()
   }
+  // 무한 모드로 이어 가면 두 번 불리므로 아직 저금하지 않은 만큼만 넣는다.
+  const saved = Math.floor(((run.earned - run.banked) * BANK_RATE) / 100) * 100
+  run.banked = run.earned
+  save.bank += saved
+  store()
   $('over').classList.toggle('clear', clear)
   $('overt').textContent = clear ? '골목을 되찾았다' : record ? '신기록!' : player.dead ? '골목에서 쓰러졌다' : '여기까지'
   $('stats').textContent = ''
@@ -573,6 +681,7 @@ function gameOver() {
   const next = [2, 3].find((n) => !clears[n])
   if (clear) lines.push(next ? `다음 도전은 난이도 x${next}` : '모든 난이도를 클리어했다')
   for (const l of lines) $('stats').append(Object.assign(document.createElement('div'), { textContent: l }))
+  $('stats').append(Object.assign(document.createElement('div'), { textContent: `저금통 +${wonText(saved)}, 모두 ${wonText(save.bank)}` }))
   overAt = performance.now()
   setState('over')
 }
@@ -615,6 +724,7 @@ function goEndless() {
   setPace(runPace) // 클리어 화면에서 배속을 바꿨어도 하던 판은 그대로 잇는다.
   endless = true
   wave++
+  eventT = SURPRISE.at
   bossT = DIRECTOR.bossEvery
   setState('play')
   message('무한 모드')
@@ -634,6 +744,10 @@ $('quit').addEventListener('click', gameOver)
 $('again').onclick = startGame
 $('endless').onclick = goEndless
 $('go').onclick = confirmChar
+$('keys').onclick = () => {
+  $('keys').blur()
+  toggleHelp()
+}
 $('resume').onclick = () => setState('play')
 
 let msgT = 0
@@ -710,7 +824,7 @@ function enterShop() {
   // 아직 남아 있던 좀비를 치우고 바닥의 돈과 구슬을 챙긴다.
   enemies.forEach(removeEnemy)
   enemies = []
-  for (const g of gems) g.cash ? (run.cash += g.xp) : (xp += g.xp * run.mods.xp)
+  for (const g of gems) g.cash ? earn(g.xp) : (xp += g.xp * run.mods.xp)
   gems = []
   room.visible = true
   for (const n of npcs) scene.add(n.rig.root, n.sign)
@@ -739,6 +853,7 @@ function nextWave() {
   closeShop()
   rest = false
   wave++
+  eventT = SURPRISE.at
   flowT = 0
   player.safeT = 2
   message(`웨이브 ${wave}`)
@@ -1019,6 +1134,11 @@ function hurtEnemy(e: Enemy, dmg: number, dir: THREE.Vector3, knock: number, kin
   if (e.dead) return
   const crit = Math.random() < run.mods.crit
   if (crit) dmg *= 2
+  if (e.weak > 0) dmg *= 1.5
+  if (using(GOTH)) {
+    dmg *= 1.5
+    run.hp = Math.min(run.maxHp, run.hp + Math.min(dmg, e.hp) * 0.03)
+  }
   if (run.mods.frost) e.slow = 1.5
   e.hp -= dmg
   e.hurt += dmg * (kind === 'head' ? 1.7 : 1)
@@ -1036,6 +1156,7 @@ function hurtEnemy(e: Enemy, dmg: number, dir: THREE.Vector3, knock: number, kin
   fx.burst(at, 3, furColor(e.type.species), 3, 0.08, 0.8, 7)
   fx.number(at, String(Math.round(dmg)), crit ? 'kick' : kind)
   if (e.hp <= 0) return killEnemy(e, dir, kind)
+  if (kind === 'head' && e.move?.kind === 'spit' && !e.move.on) return stun(e, 2.6)
   if (e.hurt >= e.type.stagger && e.stagger <= 0) {
     e.hurt = 0
     e.stagger = 1.7
@@ -1044,12 +1165,22 @@ function hurtEnemy(e: Enemy, dmg: number, dir: THREE.Vector3, knock: number, kin
   }
 }
 
+/** 약점을 찔린 두목은 비틀거리는 동안 더 아프게 맞는다. */
+function stun(e: Enemy, sec: number) {
+  e.stagger = e.weak = sec
+  e.hurt = 0
+  e.windup = 0
+  e.move = null
+  fx.number(V(e.pos.x, 2.4 * e.type.scale, e.pos.z), '기절', 'head')
+  sfx.growl()
+}
+
 function killEnemy(e: Enemy, dir: THREE.Vector3, kind: string) {
   e.dead = 0.001
   const big = kind === 'head' || kind === 'kick'
   if (!winning()) {
     dropGem(e.pos, e.type.xp)
-    if (e.type.cash) dropGem(e.pos, e.type.cash * pace, true)
+    if (e.type.cash) dropGem(e.pos, e.type.cash * pace * (event ? SURPRISE.cash : 1), true)
   }
   e.spin = (Math.random() < 0.5 ? -1 : 1) * (5 + Math.random() * 6)
   const f = kind === 'kick' ? 13 : 6
@@ -1112,7 +1243,7 @@ function popGas(g: (typeof gas)[number]) {
 }
 
 function hurtPlayer(d: number) {
-  if (player.kickT > 0 || player.hurtT > 0 || player.safeT > 0 || player.dead || rest || winning()) return // 발차기 중이거나 방금 맞았으면 무적이다.
+  if (player.kickT > 0 || player.hurtT > 0 || player.safeT > 0 || using(KNIGHT) || player.dead || rest || winning()) return // 발차기 중이거나 방금 맞았으면 무적이다.
   run.hp -= d * run.mods.armor
   player.hurtT = 0.35
   fx.shake(0.45)
@@ -1168,9 +1299,9 @@ function castShot(o: THREE.Vector3, d: THREE.Vector3, max: number, pad = 1, skip
 const muzzlePos = V()
 function fire() {
   const i = player.weapon
-  const w = WEAPONS[i]
-  player.mag[i]--
-  player.cool = 1 / (w.rate * run.mods.rate)
+  const w = run.guns[i]
+  if (!using(RAVEN)) player.mag[i]--
+  player.cool = 1 / (w.rate * run.mods.rate * (using(RAVEN) ? 1.6 : 1))
   guns[i].updateWorldMatrix(true, false)
   guns[i].localToWorld(muzzlePos.set(0, 0.06, MUZZLE[i]))
   const eye = tmp.copy(player.pos).setY(1.5).clone()
@@ -1180,7 +1311,7 @@ function fire() {
   const point = start.clone().addScaledVector(fwd, castShot(start, fwd, 60).t)
   const base = point.sub(eye).normalize()
   if (i === 4) torch(base)
-  if (i === 5) launch(eye, base)
+  if (i === 5) for (let k = 0, n = w.volley ?? 1; k < n; k++) launch(eye, base.clone().applyAxisAngle(V(0, 1, 0), (k - (n - 1) / 2) * 0.16))
   const spread = w.spread * (player.aim > 0.6 ? 1 : 2.6) + player.bloom * 0.03
   let hit = false
   let headHit = false
@@ -1218,6 +1349,7 @@ function fire() {
     hit = true
     headHit ||= h.head
     hurtEnemy(e, h.dmg, V(base.x, 0, base.z).normalize(), w.knock * (i === 2 ? h.dmg / 40 : 1), h.head ? 'head' : '', h.at)
+    if (w.chain) for (const o of enemies.filter((o) => !total.has(o) && !o.dead && o.rise <= 0 && o.pos.distanceTo(e.pos) < 4).slice(0, 3)) bolt(o, h.dmg * 0.5)
   }
   if (hit) {
     ;(headHit ? sfx.head : sfx.hit)()
@@ -1237,7 +1369,7 @@ function fire() {
   player.yaw += (Math.random() - 0.5) * w.recoil * 0.7
   player.recoil = 1
   player.punch = Math.min(1.6, player.punch + [0.75, 0.42, 1.6, 1.6, 0.08, 1.2][i])
-  player.bloom = Math.min(1, player.bloom + (WEAPONS[i].auto ? 0.13 : 0.35))
+  player.bloom = Math.min(1, player.bloom + (w.auto ? 0.13 : 0.35))
   const heavy = i === 2 || i === 3 || i === 5
   rumble(heavy ? 1 : 0.35, 0.7, heavy ? 170 : 60)
 }
@@ -1248,12 +1380,12 @@ function torch(dir: THREE.Vector3) {
   const inside = (x: number, z: number) => {
     const to = V(x - player.pos.x, 0, z - player.pos.z)
     const d = to.length()
-    return d < TORCH.range && (d < 0.9 || to.angleTo(flat) < TORCH.angle) && clearPath(player.pos.x, player.pos.z, x, z)
+    return d < (run.guns[4].range ?? TORCH.range) && (d < 0.9 || to.angleTo(flat) < TORCH.angle) && clearPath(player.pos.x, player.pos.z, x, z)
   }
-  for (const [n, color] of [[5, 0xff8a2a], [3, 0xffd23a], [1, 0xff4a1a]]) fx.burst(muzzlePos, n, color, 2.6, 0.2, 0.55, -3, dir.clone().multiplyScalar(3.4))
+  for (const [n, color] of [[5, 0xff8a2a], [3, 0xffd23a], [1, 0xff4a1a]]) fx.burst(muzzlePos, n, color, 2.6, 0.2, 0.55, -3, dir.clone().multiplyScalar(run.evolved[4] ? 5.4 : 3.4))
   for (const e of enemies) {
     if (e.dead || e.rise > 0.6 || !inside(e.pos.x, e.pos.z)) continue
-    hurtEnemy(e, WEAPONS[4].dmg * run.mods.dmg[4], flat, WEAPONS[4].knock, 'auto', V(e.pos.x, 1.1 * e.type.scale, e.pos.z))
+    hurtEnemy(e, run.guns[4].dmg * run.mods.dmg[4], flat, run.guns[4].knock, 'auto', V(e.pos.x, 1.1 * e.type.scale, e.pos.z))
     e.flash = 0.3 // 연속으로 맞아도 하얗게 뜨지 않게 한다.
   }
   for (const g of gas) if (g.live && inside(g.pos.x, g.pos.z)) popGas(g)
@@ -1336,7 +1468,7 @@ function updateNades(dt: number) {
 function startReload() {
   const i = player.weapon
   if (player.reload > 0 || player.mag[i] >= magSize(i) || run.reserve[i] <= 0) return
-  player.reload = player.reloadMax = WEAPONS[i].reload / run.mods.reload
+  player.reload = player.reloadMax = run.guns[i].reload / run.mods.reload
   sfx.reloadOut()
 }
 
@@ -1404,13 +1536,65 @@ function shove(radius: number, dmg: number, knock: number) {
   fx.ring(player.pos, radius, 0xff5a3a)
 }
 
+/** 이 캐릭터의 기술이 켜져 있는지 */
+const using = (role: number) => charSel === role && player.skillT > 0
+
+/** 하늘에서 지그재그로 꺾여 떨어지는 번개 */
+function bolt(e: Enemy, dmg: number) {
+  let from = V(e.pos.x + 0.6, 7, e.pos.z)
+  for (let i = 1; i <= 4; i++) {
+    const to = V(e.pos.x + (i < 4 ? (Math.random() - 0.5) * 1.1 : 0), 7 - i * 1.5, e.pos.z + (i < 4 ? (Math.random() - 0.5) * 1.1 : 0))
+    fx.tracer(from, to)
+    from = to
+  }
+  fx.burst(from, 8, 0x9fd8ff, 5, 0.07, 0.35, 4)
+  hurtEnemy(e, dmg, V(0, 0, 0), 0, 'auto', from)
+}
+/** 가까운 순서로 고른 좀비 */
+const nearest = (reach: number, count: number) =>
+  enemies
+    .filter((e) => !e.dead && e.rise <= 0)
+    .map((e) => ({ e, d: Math.hypot(e.pos.x - player.pos.x, e.pos.z - player.pos.z) }))
+    .filter((o) => o.d < reach)
+    .sort((a, b) => a.d - b.d)
+    .slice(0, count)
+    .map((o) => o.e)
+
+function useSkill() {
+  if (player.skillCd > 0 || player.dead) return sfx.empty()
+  const s = SKILLS[charSel]
+  player.skillT = s.time
+  player.skillCd = s.cool
+  message(s.name)
+  sfx.clear()
+  fx.ring(player.pos, 5, [0xc8d4ff, 0xffd23a, 0xb06aff, 0xff7a2a, 0xe0203a][charSel])
+  if (charSel === RAVEN) refillMags()
+  if (charSel !== CORDELIA) return
+  for (const e of nearest(13, 10)) {
+    bolt(e, 90 + level * 8)
+    if (!e.dead && !isBoss(e)) e.stagger = 2.5
+  }
+  fx.shake(0.5)
+  sfx.zap()
+}
+
 function updateSkills(dt: number) {
   if (player.dead) return
-  const { orbit, zap, pulse, trail } = run.skills
+  player.skillCd -= dt
+  player.skillT -= dt
+  if (input.skill && !rest) useSkill()
+  if (using(KNIGHT))
+    for (const e of nearest(1.9, 20)) {
+      if (e.orbitT > 0) continue
+      e.orbitT = 0.45
+      hurtEnemy(e, 45, V(e.pos.x - player.pos.x, 0, e.pos.z - player.pos.z).normalize(), 12, 'auto', V(e.pos.x, 1, e.pos.z))
+    }
+  const { orbit, zap, pulse } = run.skills
+  const trail = run.skills.trail + (using(SUNNY) ? 2 : 0)
   if (run.mods.regen) run.hp = Math.min(run.maxHp, run.hp + run.mods.regen * dt)
-  if (trail) {
+  if (trail || flames.length) {
     const last = flames.at(-1)
-    if (!last || last.pos.distanceTo(player.pos) > 0.9) flames.push({ pos: player.pos.clone(), t: 2 + trail * 0.5 })
+    if (trail && (!last || last.pos.distanceTo(player.pos) > 0.9)) flames.push({ pos: player.pos.clone(), t: 2 + trail * 0.5 })
     flames = flames.filter((f) => {
       if (Math.random() < dt * 22) fx.burst(V(f.pos.x + (Math.random() - 0.5) * 0.9, 0.12, f.pos.z + (Math.random() - 0.5) * 0.9), 1, Math.random() < 0.4 ? 0xffd23a : 0xff7a2a, 0.8, 0.22, 0.6, -4)
       return (f.t -= dt) > 0
@@ -1438,23 +1622,8 @@ function updateSkills(dt: number) {
   })
   if (zap && (zapT -= dt) <= 0) {
     zapT = 2.4
-    const near = enemies
-      .filter((e) => !e.dead && e.rise <= 0)
-      .map((e) => ({ e, d: Math.hypot(e.pos.x - player.pos.x, e.pos.z - player.pos.z) }))
-      .filter((o) => o.d < 10)
-      .sort((a, b) => a.d - b.d)
-      .slice(0, zap + 1)
-    for (const { e } of near) {
-      // 지그재그로 꺾이는 번개
-      let from = V(e.pos.x + 0.6, 7, e.pos.z)
-      for (let i = 1; i <= 4; i++) {
-        const to = V(e.pos.x + (i < 4 ? (Math.random() - 0.5) * 1.1 : 0), 7 - i * 1.5, e.pos.z + (i < 4 ? (Math.random() - 0.5) * 1.1 : 0))
-        fx.tracer(from, to)
-        from = to
-      }
-      fx.burst(from, 8, 0x9fd8ff, 5, 0.07, 0.35, 4)
-      hurtEnemy(e, 55 + zap * 18, V(0, 0, 0), 0, 'auto', from)
-    }
+    const near = nearest(10, zap + 1)
+    for (const e of near) bolt(e, 55 + zap * 18)
     if (near.length) sfx.zap()
   }
   if (pulse && (pulseT -= dt) <= 0) {
@@ -1485,7 +1654,7 @@ function updateGems(dt: number) {
     }
     if (d > 0.55) return true
     if (g.cash) {
-      run.cash += g.xp
+      earn(g.xp)
       sfx.coin()
       return false
     }
@@ -1587,7 +1756,7 @@ function updatePlayer(dt: number, real: number) {
     p.raise = 1
     sfx.reloadOut()
   }
-  const w = WEAPONS[p.weapon]
+  const w = run.guns[p.weapon]
   p.cool -= dt
   p.queued = input.firePressed ? 0.18 : p.queued - dt
   const aiming = !busy && (input.aim || input.fire)
@@ -1625,7 +1794,7 @@ function updatePlayer(dt: number, real: number) {
   if (mv.length() > 1) mv.normalize()
   mv.applyAxisAngle(V(0, 1, 0), p.yaw)
   const sprint = input.sprint && !aiming && mv.length() > 0.3
-  const speed = (busy ? 0.6 : aiming ? 1.9 : sprint ? 5.6 : 3.4) * run.mods.speed
+  const speed = (busy ? 0.6 : aiming ? 1.9 : sprint ? 5.6 : 3.4) * run.mods.speed * (using(SUNNY) ? 1.5 : 1)
   p.vel.x = damp(p.vel.x, mv.x * speed, 12, dt)
   p.vel.z = damp(p.vel.z, mv.z * speed, 12, dt)
   p.pos.x += p.vel.x * dt
@@ -1680,6 +1849,7 @@ function updatePlayer(dt: number, real: number) {
     g.position.y = -rig.grip + p.recoil * 0.13 // 반동으로 총이 뒤로 밀린다.
   })
   rig.mat.emissive.setRGB(Math.max(0, p.hurtT) * 1.6, 0, 0)
+  if (p.skillT > 0) rig.mat.emissive.add(new THREE.Color([0x5566aa, 0x665510, 0, 0x803008, 0x700818][charSel]).multiplyScalar(0.6 + Math.sin(clock * 12) * 0.3))
 
   if (rest) return // 상점이 열려 있는 동안에는 updateRest가 안내를 띄운다.
   const pr = $('prompt')
@@ -1687,7 +1857,102 @@ function updatePlayer(dt: number, real: number) {
   if (target) pr.textContent = input.device === 'pad' ? 'A 발차기' : 'F 발차기'
 }
 
+// 두목의 기술이 닿을 곳을 바닥에 미리 보여 준다.
+const warnMat = new THREE.MeshBasicMaterial({ color: 0xff3020, transparent: true, opacity: 0.4, depthWrite: false, fog: false })
+const warnLane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).translate(0, 0, 0.5), warnMat)
+const warnSpot = new THREE.Mesh(new THREE.CircleGeometry(1, 32).rotateX(-Math.PI / 2), warnMat)
+warnLane.visible = warnSpot.visible = false
+scene.add(warnLane, warnSpot)
+
+/** 독 덩어리를 포물선으로 뱉는다. */
+function spit(e: Enemy, to: THREE.Vector3, dmg: number) {
+  const from = V(e.pos.x, 1.5 * e.type.scale, e.pos.z)
+  const t = Math.max(0.35, from.distanceTo(to) / 11)
+  const vel = to.clone().sub(from).divideScalar(t)
+  vel.y += 4 * t
+  const mesh = new THREE.Mesh(shotGeo, pickMat)
+  scene.add(mesh)
+  shots.push({ mesh, pos: from, vel, dmg, life: 3 })
+}
+
+/** 두목의 기술. 평소처럼 걸어야 하면 null, 아니면 이번에 움직일 방향과 속도를 돌려준다. */
+function bossMove(e: Enemy, dt: number, dp: number): { x: number; z: number; speed: number } | null {
+  const stay = { x: 0, z: 0, speed: 0 }
+  let m = e.move
+  if (!m) {
+    e.moveT -= dt
+    if (e.moveT > 0 || e.windup > 0 || dp > 14 || player.dead || !clearPath(e.pos.x, e.pos.z, player.pos.x, player.pos.z)) return null
+    e.moveT = e.hp < e.maxHp / 2 ? 2.4 : 4 // 체력이 절반 아래면 더 자주 쓴다.
+    m = e.move = { kind: e.moves[Math.floor(Math.random() * e.moves.length)], on: false, t: 0.95, dir: V(), at: V(), last: V(), step: 0, stuck: 0 }
+    sfx.growl()
+  }
+  m.t -= dt
+  if (!m.on) {
+    // 끝나기 직전에는 방향이 굳어서 옆으로 피할 수 있다.
+    if (m.t > 0.3 || !m.dir.lengthSq()) {
+      m.dir.set(player.pos.x - e.pos.x, 0, player.pos.z - e.pos.z).normalize()
+      m.at.copy(player.pos)
+      e.yaw += angleTo(e.yaw, Math.atan2(-m.dir.x, -m.dir.z)) * Math.min(1, dt * 12)
+    }
+    if (m.kind === 'charge') {
+      const far = CHARGE.speed * CHARGE.time
+      warnLane.visible = true
+      warnLane.position.set(e.pos.x, 0.07, e.pos.z)
+      warnLane.rotation.y = Math.atan2(m.dir.x, m.dir.z)
+      warnLane.scale.set(0.8 * e.type.scale, 1, rayWorld(V(e.pos.x, 1, e.pos.z), m.dir, far)?.t ?? far)
+    } else if (m.kind === 'slam') {
+      warnSpot.visible = true
+      warnSpot.position.set(m.at.x, 0.07, m.at.z)
+      warnSpot.scale.setScalar(SLAM.radius)
+    } else if (Math.random() < dt * 30) fx.burst(V(e.pos.x, 1.6 * e.type.scale, e.pos.z), 2, 0x8fd84a, 1.6, 0.12, 0.5, 6, m.dir)
+    if (m.t > 0) return stay
+    m.on = true
+    m.t = CHARGE.time
+    m.last.copy(e.pos)
+    sfx.whoosh()
+    if (m.kind === 'slam') e.vel.set(m.at.x - e.pos.x, 7, m.at.z - e.pos.z) // 1초 뒤에 떨어진다.
+    if (m.kind === 'spit') {
+      for (let i = -2; i <= 2; i++) spit(e, V(player.pos.x - m.dir.z * i * 1.7, 1.1, player.pos.z + m.dir.x * i * 1.7), e.type.dmg * 0.5)
+      e.move = null
+    }
+    return stay
+  }
+  if (m.kind === 'slam') {
+    warnSpot.visible = true
+    if (e.pos.y > 0.001 || m.t > CHARGE.time - 0.3) return stay
+    e.vel.set(0, 0, 0)
+    fx.ring(e.pos, SLAM.radius, 0xff7a3a)
+    fx.burst(V(e.pos.x, 0.2, e.pos.z), 26, 0x8a8490, 7, 0.2, 0.8, 9)
+    fx.shake(0.8)
+    sfx.boom()
+    if (Math.hypot(player.pos.x - e.pos.x, player.pos.z - e.pos.z) < SLAM.radius) hurtPlayer(e.type.dmg)
+    stun(e, SLAM.stun)
+    return stay
+  }
+  // 돌진
+  if (dp < 0.4 + 0.42 * e.type.scale) {
+    hurtPlayer(e.type.dmg)
+    player.vel.addScaledVector(m.dir, 14)
+    e.move = null
+    return stay
+  }
+  if (m.step && e.pos.distanceTo(m.last) < m.step * 0.4) m.stuck += dt
+  else m.stuck = 0
+  if (m.stuck > 0.07) {
+    fx.shake(0.7)
+    fx.burst(V(e.pos.x, 1.2, e.pos.z), 24, 0x9a938c, 6, 0.18, 0.8, 10)
+    sfx.boom()
+    stun(e, CHARGE.stun)
+    return stay
+  }
+  if (m.t <= 0) e.move = null
+  m.last.copy(e.pos)
+  m.step = CHARGE.speed * dt
+  return { x: m.dir.x, z: m.dir.z, speed: CHARGE.speed }
+}
+
 function updateEnemies(dt: number) {
+  warnLane.visible = warnSpot.visible = false
   flowT -= dt
   if (flowT <= 0) {
     flowT = 0.25
@@ -1699,6 +1964,8 @@ function updateEnemies(dt: number) {
     e.flash = damp(e.flash, 0, 14, dt)
     r.mat.emissive.setScalar(e.flash * 0.9)
     e.slow -= dt
+    e.weak -= dt
+    if (e.weak > 0) r.mat.emissive.g += 0.25 + Math.sin(clock * 20) * 0.15
     if (e.slow > 0) r.mat.emissive.b += 0.35
 
     if (e.dead) {
@@ -1746,6 +2013,7 @@ function updateEnemies(dt: number) {
       const [x, z] = farCell()
       e.pos.set(x, 0, z)
       e.rise = 1
+      e.move = null
       continue
     }
     e.flinch -= dt
@@ -1758,23 +2026,22 @@ function updateEnemies(dt: number) {
     let tx = 0
     let tz = 0
     const airborne = e.pos.y > 0.01
+    let act: ReturnType<typeof bossMove> = null
 
     if (e.stagger > 0) {
       e.stagger -= dt
+      e.move = null
+    } else if (e.moves.length && (act = bossMove(e, dt, dp))) {
+      tx = act.x
+      tz = act.z
+      speed = act.speed
     } else if (e.windup > 0) {
       e.windup -= dt
       e.yaw += angleTo(e.yaw, Math.atan2(-dxp, -dzp)) * Math.min(1, dt * 5)
       if (e.windup <= 0) {
         e.cool = e.type.ranged ? 2 : 0.9
         if (e.type.ranged) {
-          const from = V(e.pos.x, 1.5 * s, e.pos.z)
-          const to = V(player.pos.x, 1.1, player.pos.z)
-          const t = Math.max(0.35, from.distanceTo(to) / 11)
-          const vel = to.sub(from).divideScalar(t)
-          vel.y += 4 * t
-          const mesh = new THREE.Mesh(shotGeo, pickMat)
-          scene.add(mesh)
-          shots.push({ mesh, pos: from, vel, dmg: e.type.dmg, life: 3 })
+          spit(e, V(player.pos.x, 1.1, player.pos.z), e.type.dmg)
           sfx.whoosh()
         } else if (dp < reach + 0.45) hurtPlayer(e.type.dmg)
         else sfx.whoosh()
@@ -1847,7 +2114,7 @@ function updateEnemies(dt: number) {
       r.armL.rotation.set(0.5, 0, 0)
       r.armR.rotation.set(0.5, 0, 0)
     } else {
-      const wind = e.windup > 0 ? 1 : 0
+      const wind = e.windup > 0 || (e.move && !e.move.on) ? 1 : 0
       const hitPose = e.cool > 0.6 && !wind && !e.type.ranged ? 1 : 0
       const arm = wind ? 2.6 : hitPose ? 0.9 : 1.45
       r.torso.rotation.set(damp(r.torso.rotation.x, wind ? 0.3 : hitPose ? -0.5 : e.type.key === 'runner' ? -0.35 : -0.12, 14, dt) + Math.abs(e.twist) * 0.35, e.twist, sw * 0.13 + e.tilt * 0.2)
@@ -1924,12 +2191,25 @@ function updateDirector(dt: number) {
   elapsed += dt
   // 두목이 살아 있으면 좀비도, 좀비 떼도, 다음 두목도 나오지 않는다. 두목을 살려 두고 잡몹만 잡아 강해지는 것을 막는다.
   if (bossAlive()) return
+  // 웨이브마다 한 번 돌발 상황이 일어난다. 배속이 높으면 그만큼 일찍 온다.
+  if ((eventT -= event ? dt : dt * pace) <= 0) {
+    if (event) {
+      event = null
+      eventT = Infinity
+    } else {
+      if (!eventBag.length) eventBag = (Object.keys(EVENT_NAMES) as EventKind[]).sort(() => Math.random() - 0.5)
+      event = eventBag.pop()!
+      eventT = SURPRISE.time
+      message(EVENT_NAMES[event])
+      sfx.wave()
+    }
+  }
   const min = stage()
   const alive = enemies.filter((e) => !e.dead).length
   spawnT -= dt
   if (spawnT <= 0 && alive < DIRECTOR.alive(min)) {
-    spawn(DIRECTOR.pick(min))
-    spawnT = DIRECTOR.interval(min) * (0.6 + Math.random() * 0.8)
+    spawn(event === 'rush' ? 'runner' : DIRECTOR.pick(min))
+    spawnT = DIRECTOR.interval(min) * (event === 'rush' ? 0.45 : 1) * (0.6 + Math.random() * 0.8)
   }
   if ((swarmT -= dt * pace) <= 0) {
     swarmT = DIRECTOR.swarmEvery
@@ -1942,6 +2222,7 @@ function updateDirector(dt: number) {
   // 골목대장이 나온 뒤로는 다른 두목이 나오지 않는다. 무한 모드에서는 다시 나온다.
   if ((endless || bossN < DIRECTOR.kingAt) && (bossT -= dt * pace) <= 0) {
     bossT = DIRECTOR.bossEvery
+    event = null
     const king = ++bossN === DIRECTOR.kingAt
     spawn(king ? 'king' : 'boss')
     message(king ? '골목대장이 나타났다' : '두목이 냄새를 맡았다')
@@ -2027,7 +2308,7 @@ function updateHud(real: number) {
   updateBossHud()
   const p = player
   const i = p.weapon
-  const gap = 5 + (WEAPONS[i].spread * (p.aim > 0.6 ? 1 : 2.6) + p.bloom * 0.03) * 420
+  const gap = 5 + (run.guns[i].spread * (p.aim > 0.6 ? 1 : 2.6) + p.bloom * 0.03) * 420
   ;[...$('cross').children].forEach((el, k) => {
     const v = k < 2
     const st = (el as HTMLElement).style
@@ -2042,17 +2323,21 @@ function updateHud(real: number) {
   $('hpb').style.width = `${clamp(run.hp / run.maxHp, 0, 1) * 100}%`
   $('hpb').style.background = run.hp < run.maxHp * 0.35 ? '#ff5a4a' : '#59d98a'
   $('time').textContent = clockText(elapsed)
-const left = clockText(Math.ceil((bossT + (DIRECTOR.kingAt - 1 - bossN) * DIRECTOR.bossEvery) / pace))
-  $('goal').textContent = inShop ? '' : rest ? `떡볶이 포차가 열렸다. 건너뛰려면 ${input.device === 'pad' ? 'Back' : 'N'}` : won && !endless ? '' : `웨이브 ${wave}, ${bossAlive() ? `${!endless && bossN >= DIRECTOR.kingAt ? '골목대장' : '두목'}을 쓰러뜨려라` : endless ? '무한 모드' : `골목대장까지 ${left}`}`
+  const left = clockText(Math.ceil((bossT + (DIRECTOR.kingAt - 1 - bossN) * DIRECTOR.bossEvery) / pace))
+  $('goal').textContent = inShop ? '' : rest ? `떡볶이 포차가 열렸다. 건너뛰려면 ${input.device === 'pad' ? 'Back' : 'N'}` : won && !endless ? '' : `웨이브 ${wave}, ${bossAlive() ? `${!endless && bossN >= DIRECTOR.kingAt ? '골목대장' : '두목'}을 쓰러뜨려라` : event ? `${EVENT_NAMES[event]}! 돈 두 배` : endless ? '무한 모드' : `골목대장까지 ${left}`}`
   $('cash').textContent = wonText(run.cash)
   $('map').style.display = $('cross').style.display = inShop ? 'none' : ''
   $('xpb').style.width = `${clamp(xp / xpNeed(level), 0, 1) * 100}%`
   $('ammo').innerHTML = `${p.mag[i]} <small>/ ${i ? run.reserve[i] : '∞'}</small>`
+  const pad = input.device === 'pad'
+  $('skill').textContent = `${SKILLS[charSel].name} ${p.skillT > 0 ? '사용 중' : p.skillCd > 0 ? Math.ceil(p.skillCd) : pad ? '십자키 위' : 'E'}`
+  $('skill').className = p.skillT > 0 ? 'on' : p.skillCd > 0 ? 'wait' : ''
   $('nade').textContent = `수류탄 ${run.grenades}`
   $('ammo').classList.toggle('low', p.mag[i] <= magSize(i) * 0.25)
   ;[...$('weps').children].forEach((el, k) => {
     el.classList.toggle('on', k === i)
     ;(el as HTMLElement).hidden = !run.owned[k]
+    el.textContent = `${k + 1} ${run.guns[k].name}`
   })
   $('scoren').textContent = score.toLocaleString()
   $('combo').textContent = combo > 1 ? `${combo} 콤보` : ''
@@ -2085,15 +2370,21 @@ function tick(real: number) {
     // 싸우던 중에 누른 키로 결과 화면이 바로 넘어가지 않게 한다.
     const ready = state === 'title' || performance.now() - overAt > 500
     if (input.confirm && ready) state === 'title' ? openSelect() : startGame()
+    else if (state === 'title' && input.reload) toggleHelp()
     else if (state === 'over' && ready && input.grenade) openSelect()
     else if (state === 'over' && ready && input.reload) goEndless()
   } else if (state === 'select') {
-    const n = input.weapon >= 0 && input.weapon < CHARS.length ? input.weapon : (charSel + input.nav + CHARS.length) % CHARS.length
-    if (n !== charSel) {
+    // 캐릭터 다섯 칸과 강화 다섯 칸을 세 칸씩 놓인 순서대로 오간다.
+    const count = CHARS.length + PERKS.length
+    let n = input.weapon >= 0 && input.weapon < CHARS.length ? input.weapon : (itemSel + input.nav + count) % count
+    if (input.navY) n = n < 3 || n >= 5 ? n + input.navY * (n < 3 && input.navY > 0 ? 3 : n >= 8 || input.navY > 0 ? 3 : 2) : n + input.navY * (input.navY > 0 ? 2 : 3)
+    n = clamp(n, 0, count - 1)
+    if (n !== itemSel) {
       sfx.ui()
-      void pickChar(n)
+      if (n < CHARS.length) void pickChar(n)
+      else selectItem(n)
     }
-    if (input.confirm) confirmChar()
+    if (input.confirm) itemSel < CHARS.length ? confirmChar() : buyPerk(itemSel - CHARS.length)
     else if (input.pause) setState('title')
   } else if (state === 'pause') {
     if (input.confirm || input.pause) setState('play')
@@ -2142,14 +2433,18 @@ function tick(real: number) {
     rig.root.visible = state !== 'talk'
     rig.sync(dt, motion)
     if (inShop) for (const n of npcs) n.rig.sync(dt, STILL)
-    if (dawn > 0 || winning()) setDawn(winning() ? Math.min(1, dawn + real * 0.3) : Math.max(0, dawn - real * 0.5))
+    dawn = winning() ? Math.min(1, dawn + real * 0.3) : Math.max(0, dawn - real * 0.5)
+    const fade = (v: number, on: boolean) => clamp(v + (on ? real : -real) * 0.8, 0, 1)
+    dark = fade(dark, event === 'dark')
+    mist = fade(mist, event === 'fog')
+    updateLight()
     updateCamera(real)
     updateBars()
     fx.update(dt, real, camera)
     if (state === 'play') updateHud(real)
   }
-  updateLamps(player.pos, real)
-  cartLight.intensity = 45 + Math.sin(clock * 13) * 2
+  updateLamps(player.pos, real, 1 - dark)
+  cartLight.intensity = (1 - dark * 0.8) * 45 + Math.sin(clock * 13) * 2
   cartLight.position.x = inShop ? ROOM.x : 0
   moon.target.position.set(player.pos.x, 0, player.pos.z)
   moon.position.set(player.pos.x + 9, 26, player.pos.z + 7)
@@ -2166,7 +2461,7 @@ renderer.setAnimationLoop((now) => {
 if (import.meta.env.DEV)
   Object.assign(window, {
     game: {
-      tick, player, fx, renderer, spawn, startGame, chooseCard, openSelect, pickChar,
+      tick, player, camera, fx, renderer, spawn, startGame, chooseCard, openSelect, pickChar,
       get rig() { return rig },
       get state() { return state },
       drop(kind: number) {
@@ -2175,7 +2470,7 @@ if (import.meta.env.DEV)
         pickups.push({ mesh, pos: player.pos.clone().add(V(1.2, 0, -1.6)), kind, life: 25 })
       },
       openCards, get cards() { return cardPicks.map((c) => c.name) }, set level(v: number) { level = v },
-      hurtPlayer, startRest, get rest() { return rest }, get inShop() { return inShop }, get npcs() { return npcs }, get wave() { return wave },
+      hurtPlayer, startRest, save, evolve, get event() { return event }, set eventT(v: number) { eventT = v }, get bossOrder() { return bossOrder }, set wave(v: number) { wave = v }, get rest() { return rest }, get inShop() { return inShop }, get npcs() { return npcs }, get wave() { return wave },
       get flames() { return flames }, get nades() { return nades },
       get run() { return run },
       get enemies() { return enemies },

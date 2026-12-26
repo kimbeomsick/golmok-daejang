@@ -17,13 +17,15 @@ export interface Weapon {
   shake: number
   pickup: number
   pierce?: boolean // 좀비를 뚫고 지나간다
+  chain?: boolean // 맞은 좀비 둘레로 번개가 튄다
+  range?: number // 불길이 닿는 거리
+  volley?: number // 한 번에 쏘는 폭죽 수
 }
 
 export const WEAPONS: Weapon[] = [
   { name: '권총', dmg: 30, rate: 5.5, auto: false, mag: 12, reserve: Infinity, maxReserve: Infinity, pellets: 1, spread: 0.005, recoil: 0.022, reload: 1.1, knock: 2.5, shake: 0.22, pickup: 14 },
   { name: '돌격소총', dmg: 19, rate: 10, auto: true, mag: 30, reserve: 90, maxReserve: 210, pellets: 1, spread: 0.013, recoil: 0.013, reload: 1.7, knock: 1.6, shake: 0.17, pickup: 28 },
   { name: '샷건', dmg: 17, rate: 1.25, auto: false, mag: 6, reserve: 18, maxReserve: 42, pellets: 8, spread: 0.055, recoil: 0.07, reload: 2.1, knock: 3, shake: 0.55, pickup: 6 },
-  // 여기부터는 상점에서 산다.
   { name: '사냥총', dmg: 150, rate: 1.15, auto: false, mag: 5, reserve: 20, maxReserve: 35, pellets: 1, spread: 0.002, recoil: 0.06, reload: 2, knock: 6, shake: 0.5, pickup: 5, pierce: true },
   { name: '가스 토치', dmg: 14, rate: 9, auto: true, mag: 60, reserve: 120, maxReserve: 240, pellets: 0, spread: 0.03, recoil: 0.002, reload: 1.9, knock: 0.5, shake: 0.04, pickup: 40 },
   { name: '폭죽 발사기', dmg: 170, rate: 1.5, auto: false, mag: 4, reserve: 12, maxReserve: 24, pellets: 0, spread: 0.01, recoil: 0.05, reload: 2.3, knock: 8, shake: 0.4, pickup: 4 },
@@ -106,9 +108,17 @@ export interface RunState {
   hp: number
   /** 자동으로 공격하는 능력의 단계. 0이면 아직 없다. */
   skills: { orbit: number; zap: number; pulse: number; trail: number }
+  /** 이번 판의 무기 수치. 진화하면 바뀐다. */
+  guns: Weapon[]
+  evolved: boolean[]
+  /** 고른 강화 카드의 이름 */
+  picks: string[]
   /** 무기를 가지고 있는지 */
   owned: boolean[]
   cash: number
+  /** 이번 판에 번 돈과, 그중 이미 저금한 만큼 */
+  earned: number
+  banked: number
   /** 상점에서 산 강화 카드 수 */
   bought: number
   /** 갑옷 기사의 의뢰 */
@@ -128,8 +138,8 @@ export interface Upgrade {
 
 export const UPGRADES: Upgrade[] = [
   { icon: '권총', name: '문방구 특제 탄', desc: '권총 피해 +40%', apply: (s) => (s.mods.dmg[0] *= 1.4) },
-  { icon: '소총', name: '예비군의 기억', desc: '돌격소총 피해 +30%', apply: (s) => (s.mods.dmg[1] *= 1.3) },
-  { icon: '샷건', name: '왕소금 산탄', desc: '샷건 피해 +35%', apply: (s) => (s.mods.dmg[2] *= 1.35) },
+  { icon: '소총', name: '예비군의 기억', desc: '돌격소총 피해 +30%', when: (s) => s.owned[1], apply: (s) => (s.mods.dmg[1] *= 1.3) },
+  { icon: '샷건', name: '왕소금 산탄', desc: '샷건 피해 +35%', when: (s) => s.owned[2], apply: (s) => (s.mods.dmg[2] *= 1.35) },
   { icon: '연사', name: '빨리빨리', desc: '모든 총 연사 속도 +18%', apply: (s) => (s.mods.rate *= 1.18) },
   { icon: '탄창', name: '대용량 탄창', desc: '탄창 크기 +35%', apply: (s) => (s.mods.mag *= 1.35) },
   { icon: '장전', name: '손은 눈보다 빠르다', desc: '장전 속도 +35%', apply: (s) => (s.mods.reload *= 1.35) },
@@ -162,3 +172,36 @@ export const QUESTS = [
   { kind: 'kick', name: '발차기 처치', need: 5, ask: '발차기로 좀비 다섯 마리를 끝내' },
   { kind: 'combo', name: '콤보', need: 25, ask: '25 콤보를 이어' },
 ] as const
+
+/** 무기 진화. 재료 카드를 고른 채 두 번째 웨이브에 들어가면 레벨업 카드로 나온다. */
+export const EVOS: { need: string; name: string; desc: string; stats: Partial<Weapon> }[] = [
+  { need: '빨리빨리', name: '쌍발 권총', desc: '한 번에 두 발씩, 누르고 있으면 계속 나간다', stats: { pellets: 2, auto: true, spread: 0.012, mag: 20 } },
+  { need: '대용량 탄창', name: '골목 기관총', desc: '총알이 좀비를 뚫고, 피해와 탄창이 커진다', stats: { pierce: true, dmg: 25, mag: 60 } },
+  { need: '태권도 검은띠', name: '왕대포 샷건', desc: '산탄이 열네 발로 늘고 멀리 밀쳐 낸다', stats: { pellets: 14, knock: 6, mag: 8 } },
+  { need: '매의 눈', name: '번개 사냥총', desc: '맞은 좀비 둘레로 번개가 튄다', stats: { chain: true, rate: 1.6 } },
+  { need: '쥐불놀이', name: '용 숨결 토치', desc: '불길이 훨씬 멀리 닿고 뜨거워진다', stats: { range: 8.5, dmg: 21 } },
+  { need: '가스 조심', name: '불꽃놀이 세트', desc: '폭죽이 세 발씩 부채꼴로 나간다', stats: { volley: 3, mag: 6 } },
+]
+
+/** 캐릭터마다 다른 시작 무기와 고유 기술. 순서는 캐릭터 선택창과 같다. time이 0이면 바로 끝나는 기술이다. */
+export const SKILLS = [
+  { gun: 2, name: '철벽 방패', desc: '4초 동안 다치지 않고 부딪힌 좀비를 날린다', time: 4, cool: 20 },
+  { gun: 1, name: '집중 사격', desc: '5초 동안 탄약을 쓰지 않고 60% 빨리 쏜다', time: 5, cool: 22 },
+  { gun: 4, name: '별똥 번개', desc: '가까운 좀비 열 마리에 번개를 내리고 멈춰 세운다', time: 0, cool: 18 },
+  { gun: 5, name: '꼬리 질주', desc: '4초 동안 1.5배 빨리 달리며 불길을 남긴다', time: 4, cool: 16 },
+  { gun: 3, name: '피의 계약', desc: '5초 동안 피해가 50% 늘고, 준 피해의 3%만큼 회복한다', time: 5, cool: 22 },
+]
+
+export type BossMove = 'charge' | 'spit' | 'slam'
+export const BOSSES: Record<BossMove, { name: string; hint: string }> = {
+  charge: { name: '돌진 두목', hint: '돌진을 피해 벽에 박게 하면 기절한다' },
+  spit: { name: '독침 두목', hint: '입을 벌릴 때 머리를 쏘면 기절한다' },
+  slam: { name: '점프 두목', hint: '착지한 직후에 쏘면 더 아프다' },
+}
+export const CHARGE = { speed: 13, time: 1.1, stun: 2.8 }
+export const SLAM = { radius: 3.2, stun: 1.7 }
+
+/** 웨이브마다 하나씩 일어나는 돌발 상황 */
+export const EVENTS = { at: 90, time: 20, cash: 2 }
+export const EVENT_NAMES = { dark: '정전', fog: '짙은 안개', rush: '달리기 좀비 떼' }
+export type EventKind = keyof typeof EVENT_NAMES

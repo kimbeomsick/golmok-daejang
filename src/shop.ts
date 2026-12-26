@@ -33,6 +33,8 @@ const GOODS: Record<number, Goods[]> = {
     { name: '든든한 갑옷 안감', desc: '최대 체력 +25', price: 35000, buy: (s) => { s.maxHp += 25; s.hp += 25 } },
   ],
   [RAVEN]: [
+    gun(1, '빠르게 이어 쏜다.', 30000),
+    gun(2, '가까울수록 아프다.', 30000),
     gun(3, '줄지어 선 좀비를 모두 뚫는다.', 70000),
     gun(4, '가까운 좀비를 한꺼번에 태운다.', 80000),
     gun(5, '날아가 닿는 곳에서 터진다.', 90000),
@@ -64,6 +66,7 @@ export function goodsOf(role: number, s: RunState, stock: Upgrade[]): Goods[] {
     off: () => !stock.includes(u) && '다 팔렸다',
     buy: () => {
       u.apply(s)
+      s.picks.push(u.name)
       s.bought++
       stock.splice(stock.indexOf(u), 1)
     },

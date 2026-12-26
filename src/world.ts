@@ -592,11 +592,11 @@ export function buildWorld(scene: THREE.Scene) {
     scene.add(light)
     return { light, lamp: -1 }
   })
-  const updateLamps = (p: THREE.Vector3, dt: number) => {
+  const updateLamps = (p: THREE.Vector3, dt: number, power: number) => {
     const near = lamps.map((l, i) => [i, (l.x - p.x) ** 2 + (l.z - p.z) ** 2]).sort((a, b) => a[1] - b[1]).slice(0, 4).map((a) => a[0])
     for (const s of pool) {
       const keep = near.includes(s.lamp)
-      s.light.intensity = THREE.MathUtils.damp(s.light.intensity, keep ? 60 : 0, keep ? 4 : 9, dt)
+      s.light.intensity = THREE.MathUtils.damp(s.light.intensity, keep ? 60 * power : 0, keep ? 4 : 9, dt)
       if (keep || s.light.intensity > 1.5) continue
       const free = near.find((i) => !pool.some((o) => o.lamp === i))
       if (free === undefined) continue
