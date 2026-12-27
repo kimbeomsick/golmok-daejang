@@ -22,6 +22,8 @@ export const input = {
   navY: 0, // 메뉴에서 아래가 +
   use: false, // 말 걸기, 들어가기
   skill: false, // 고유 기술
+  hold: false, // 기술 키를 누르고 있는 동안. 친구를 일으킨다.
+  multi: false, // 같이 하기
   next: false, // 상점을 건너뛰고 다음 웨이브
   back: false,
   res: false, // 해상도 바꾸기
@@ -39,6 +41,7 @@ let wheel = 0
 let prevPad: boolean[] = []
 
 addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLInputElement && e.code !== 'Escape') return // 방 코드를 적는 중이다.
   if (e.code === 'Tab' || e.code === 'Space') e.preventDefault()
   if (!e.repeat) pressed.add(e.code)
   keys.add(e.code)
@@ -93,6 +96,8 @@ export function pollInput(dt: number) {
   input.navY = (pressed.has('ArrowDown') ? 1 : 0) - (pressed.has('ArrowUp') ? 1 : 0)
   input.use = pressed.has('KeyE')
   input.skill = pressed.has('KeyE')
+  input.hold = keys.has('KeyE')
+  input.multi = pressed.has('KeyM')
   input.next = pressed.has('KeyN')
   input.back = pressed.has('Escape')
   input.res = pressed.has('KeyV')
@@ -122,6 +127,8 @@ export function pollInput(dt: number) {
       input.navY = (hit(13) ? 1 : 0) - (hit(12) ? 1 : 0)
       input.use = hit(0)
       input.skill = hit(12)
+      input.hold = now[12]
+      input.multi = hit(8)
       input.next = hit(8)
       input.back = hit(1)
       input.nav = (hit(15) ? 1 : 0) - (hit(14) ? 1 : 0)
@@ -141,4 +148,9 @@ export function rumble(strong: number, weak: number, ms: number) {
     void p?.vibrationActuator
       ?.playEffect('dual-rumble', { duration: ms, strongMagnitude: strong, weakMagnitude: weak })
       .catch(() => {})
+}
+
+/** 메뉴를 보는 동안에도 세상이 흐를 때 캐릭터가 멋대로 움직이지 않게 한다. */
+export function blankInput() {
+  Object.assign(input, { moveX: 0, moveY: 0, lookX: 0, lookY: 0, aim: false, fire: false, sprint: false, firePressed: false, reload: false, kick: false, grenade: false, turn: false, weapon: -1, cycle: 0, use: false, next: false, skill: false, hold: false })
 }

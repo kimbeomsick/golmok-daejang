@@ -73,7 +73,12 @@ table{border-collapse:collapse;font-size:15px;margin-top:24px}td,th{text-align:l
 #perks button{padding:8px 12px;font-size:15px;text-align:left;background:#2a2540;color:#fff6e0}#perks small{display:block;font-size:12.5px;font-weight:700;opacity:.85}#perks .sel{background:#ffb23a;color:#1c1020}#perks .full{opacity:.55}
 .card small{font-size:14px;color:#a8321f}
 #chars .card:hover,#chars .card.sel{transform:none}
-#over.clear{gap:20px;background:rgba(48,20,30,.4)}#over.clear h2{font-size:74px;color:#ffd23a;-webkit-text-stroke:10px #14101c;paint-order:stroke fill}#over.clear #stats{-webkit-text-stroke:4px #14101c;paint-order:stroke fill}#endless{display:none}#over.clear #endless{display:block}
+#lobby{flex-direction:column;justify-content:center;align-items:flex-start;gap:20px;background:linear-gradient(90deg,rgba(13,12,28,.93),rgba(13,12,28,.72) 40%,transparent 66%)}
+#door{display:flex;flex-direction:column;gap:16px;align-items:flex-start}#door[hidden],#inside[hidden],#depart[hidden],#lobby .pace[hidden],#again[hidden]{display:none!important}#join{display:flex;gap:10px}#code{font:inherit;font-weight:900;font-size:26px;width:190px;padding:12px 16px;text-transform:uppercase;letter-spacing:.12em;border:4px solid #14101c;border-radius:8px;background:#fff3d8;color:#1c1020}#code::placeholder{letter-spacing:0;color:#8d7f6a}
+#inside{display:flex;flex-direction:column;gap:18px;align-items:flex-start}#roomline{font-size:20px;font-weight:800;display:flex;align-items:center;gap:14px}#roomcode{font-size:44px;letter-spacing:.12em;color:#ffd23a;user-select:text}#copy{font-size:15px;padding:9px 16px}#leave{background:#2a2540;color:#fff6e0;font-size:18px;padding:12px 26px}#leave:hover{background:#3d3660}
+#party{display:grid;gap:8px;width:360px}#party div{padding:11px 16px;border-radius:8px;background:rgba(42,37,64,.92);border-left:8px solid var(--c);font-size:18px;font-weight:800}#lobbymsg{min-height:24px;font-size:17px;font-weight:700;color:#ffd98a}
+#mates{position:absolute;left:30px;top:276px;width:170px;display:grid;gap:8px;font-weight:800;font-size:14px}#mates div{padding-left:8px;border-left:5px solid var(--c)}#mates .bar{height:9px;margin-top:3px;padding:0;border-width:2px;border-left:2px solid #14101c}#mates .bar b{background:var(--c)}
+#over.clear{gap:20px;background:rgba(48,20,30,.4)}#over.clear h2{font-size:74px;color:#ffd23a;-webkit-text-stroke:10px #14101c;paint-order:stroke fill}#over.clear #stats{-webkit-text-stroke:4px #14101c;paint-order:stroke fill}#endless{display:none}#over.clear #endless:not([hidden]){display:block}
 #change,#quit,#endless{background:#2a2540;color:#fff6e0;font-size:18px;padding:12px 26px}#change:hover,#quit:hover,#endless:hover{background:#3d3660}
 h2{font-size:46px;font-weight:900}
 #row{display:flex;gap:22px}
@@ -98,6 +103,7 @@ h1 i:nth-child(4){--a:#4a3aa8;--b:#9a7dff;--g:rgba(150,120,255,.5);transform:tra
 #start small{font-size:15px;opacity:.85}
 #start::before{content:"";position:absolute;left:-14px;right:-14px;top:-18px;height:34px;border:4px solid #14101c;border-radius:8px 8px 14px 14px;background:repeating-linear-gradient(90deg,#ffb23a 0 28px,#fff3d8 28px 56px)}
 #start:hover{background:#ec5240;transform:translateY(3px);box-shadow:0 4px 0 #14101c}#start:active{transform:translateY(7px);box-shadow:0 0 0 #14101c}
+#multi{margin-top:18px;padding:12px 22px;font-size:18px;background:#2f8f6a;color:#fff6e0;border:4px solid #14101c;border-radius:10px}#multi:hover{background:#3aae82}
 #title .pace{flex-wrap:wrap;margin:28px 0 0}#title .pace span{width:100%;font-size:15px;opacity:.85}#title .pace button{min-width:84px;border:3px solid #14101c;border-radius:8px}
 #tags{display:flex;gap:10px;flex-wrap:wrap;margin-top:22px;font-size:15px;font-weight:800}#tags div{padding:8px 14px;border-radius:6px;background:#fff3d8;color:#1c1020}#tags #purse{background:#ffd23a}#tags div:empty{display:none}
 #foot{position:absolute;left:6vw;right:4vw;bottom:26px;display:flex;justify-content:space-between}#keys{padding:10px 18px;font-size:16px;background:#2a2540;color:#fff6e0}#keys:hover{background:#3d3660}
@@ -117,6 +123,7 @@ kbd{font:inherit;font-weight:800;padding:2px 9px;border-radius:5px;background:#3
   <div id="goal"></div>
   <div id="way" hidden><svg id="wayarrow" viewBox="0 0 40 40"><path d="M20 3l14 17h-8v16H14V20H6z"/></svg><span id="waytext"></span></div>
   <div id="boss"></div>
+  <div id="mates"></div>
   <canvas id="map" width="180" height="180"></canvas>
   <div id="score"><div id="scoren">0</div><div id="combo"></div></div>
   <div id="left"><span id="hpt"></span><span id="cash"></span><div class="bar"><b id="hpb"></b></div></div>
@@ -128,6 +135,7 @@ kbd{font:inherit;font-weight:800;padding:2px 9px;border-radius:5px;background:#3
     <h1 aria-label="골목대장"><i>골</i><i>목</i><i>대</i><i>장</i></h1>
     <p>밤골목을 뱅뱅 돌며 좀비를 털고, 골목대장을 쓰러뜨려라</p>
     <button id="start">시작<small>Enter / A</small></button>
+    <button id="multi">친구랑 같이 하기 (M / Back)</button>
     <div class="pace"><span>난이도 상승 속도 (← →)</span><button value="1">x1</button><button value="2">x2</button><button value="3">x3</button></div>
     <div id="tags"><div id="best"></div><div id="purse"></div></div>
   </div>
@@ -135,9 +143,13 @@ kbd{font:inherit;font-weight:800;padding:2px 9px;border-radius:5px;background:#3
   <div id="help" hidden><h3>조작법</h3><table><tr><th>동작</th><th>키보드, 마우스</th><th>게임패드</th></tr><tr><td>이동</td><td><kbd>WASD</kbd></td><td><kbd>왼쪽 스틱</kbd></td></tr><tr><td>달리기</td><td><kbd>Shift</kbd></td><td><kbd>L3, B</kbd></td></tr><tr><td>조준</td><td><kbd>우클릭</kbd></td><td><kbd>LT</kbd></td></tr><tr><td>발사</td><td><kbd>좌클릭</kbd></td><td><kbd>RT</kbd></td></tr><tr><td>장전</td><td><kbd>R</kbd></td><td><kbd>X</kbd></td></tr><tr><td>발차기</td><td><kbd>F</kbd></td><td><kbd>A</kbd></td></tr><tr><td>고유 기술</td><td><kbd>E</kbd></td><td><kbd>십자키 위</kbd></td></tr><tr><td>수류탄</td><td><kbd>G, 휠 클릭</kbd></td><td><kbd>Y</kbd></td></tr><tr><td>무기 교체</td><td><kbd>1–6, 휠</kbd></td><td><kbd>LB, RB</kbd></td></tr><tr><td>말 걸기</td><td><kbd>E</kbd></td><td><kbd>A</kbd></td></tr><tr><td>상점 건너뛰기</td><td><kbd>N</kbd></td><td><kbd>Back</kbd></td></tr><tr><td>뒤돌기</td><td><kbd>Q</kbd></td><td><kbd>십자키 아래</kbd></td></tr><tr><td>일시정지</td><td><kbd>Esc</kbd></td><td><kbd>Start</kbd></td></tr></table></div>
 </div>
 <div id="select" class="screen"><h2>캐릭터를 골라라</h2><div id="chars"></div><div id="charinfo"></div><h3 id="bank"></h3><div id="perks"></div><button id="go">이 캐릭터로 시작 (Enter / A)</button></div>
+<div id="lobby" class="screen"><h2>친구랑 같이 하기</h2>
+  <div id="door"><button id="make">방 만들기</button><form id="join"><input id="code" maxlength="5" placeholder="방 코드" autocomplete="off" spellcheck="false" aria-label="방 코드"><button>들어가기</button></form></div>
+  <div id="inside" hidden><div id="roomline">방 코드 <b id="roomcode"></b><button id="copy">초대 링크 복사</button></div><div id="party"></div><div class="pace"><span>난이도 상승 속도 (← →)</span><button value="1">x1</button><button value="2">x2</button><button value="3">x3</button></div><button id="depart">모두 시작 (Enter / A)</button></div>
+  <div id="lobbymsg"></div><button id="leave">나가기 (Esc / B)</button></div>
 <div id="cards" class="screen"><h2>레벨 업! 하나만 골라라</h2><div id="row"></div></div>
 <div id="talk" class="screen"><div id="talkbox"><h3><span id="talkname"></span><span id="talkcash"></span></h3><div id="talktext"></div><div id="gauge" hidden><i></i><b></b></div><div id="opts"></div></div></div>
-<div id="pause" class="screen"><h2>일시정지</h2><button id="resume">계속하기 (Enter / A)</button><button id="quit">이번 판 끝내기 (G / Y)</button><div class="look"><button class="res"></button><button class="filter"></button></div></div>
+<div id="pause" class="screen"><h2 id="pauset">일시정지</h2><button id="resume">계속하기 (Enter / A)</button><button id="quit">이번 판 끝내기 (G / Y)</button><div class="look"><button class="res"></button><button class="filter"></button></div></div>
 <div id="over" class="screen"><h2 id="overt"></h2><div id="stats"></div><div class="pace"><span>난이도 상승 속도 (← →)</span><button value="1">x1</button><button value="2">x2</button><button value="3">x3</button></div><button id="again">바로 다시 (Enter / A)</button><button id="endless">무한 모드로 계속하기 (R / X)</button><button id="change">캐릭터 바꾸기 (G / Y)</button></div>
 <script type="module" src="/src/main.ts"></script>
 </body>

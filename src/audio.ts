@@ -31,9 +31,18 @@ export function unlockAudio() {
   wind.start()
 }
 
+let far = 1
+/** 멀리서 나는 소리. 0에서 1 사이로 작게 들린다. */
+export function faint(k: number, play: () => void) {
+  if (k < 0.04) return
+  far = Math.min(1, k)
+  play()
+  far = 1
+}
+
 function env(gain: number, dur: number, at: number) {
   const g = ctx!.createGain()
-  g.gain.setValueAtTime(gain, at)
+  g.gain.setValueAtTime(gain * far, at)
   g.gain.exponentialRampToValueAtTime(0.0001, at + dur)
   g.connect(out)
   return g
