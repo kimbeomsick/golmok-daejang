@@ -1,6 +1,13 @@
 // 모든 효과음을 WebAudio로 합성한다. 오디오 파일은 없다.
 let ctx: AudioContext | null = null
 let out: AudioNode
+let master: GainNode | null = null
+let volume = 1
+/** 전체 음량. 0에서 1 */
+export function setVolume(v: number) {
+  volume = v
+  if (master) master.gain.value = 0.55 * v
+}
 let noiseBuf: AudioBuffer
 
 export function unlockAudio() {
@@ -10,8 +17,8 @@ export function unlockAudio() {
   }
   ctx = new AudioContext()
   const comp = ctx.createDynamicsCompressor()
-  const master = ctx.createGain()
-  master.gain.value = 0.55
+  master = ctx.createGain()
+  master.gain.value = 0.55 * volume
   master.connect(comp).connect(ctx.destination)
   out = master
   noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate)
@@ -117,6 +124,16 @@ export const sfx = {
     tone(f * 1.5, f * 1.5, 0.18, 0.22, 'triangle', 0.06)
   },
   whoosh: () => noise(0.18, 900, 0.4, 'bandpass'),
+  punch(hook: boolean) {
+    noise(0.05, 2600, 0.7, 'bandpass')
+    noise(0.14, 700, 1.2)
+    tone(hook ? 150 : 190, 42, hook ? 0.2 : 0.13, 1, 'sine')
+  },
+  roar() {
+    tone(120, 48, 1.4, 0.4, 'sawtooth')
+    tone(127, 44, 1.3, 0.3, 'square')
+    noise(1.3, 700, 0.7, 'bandpass')
+  },
   boom() {
     noise(0.9, 2200, 1.4)
     tone(90, 22, 0.8, 1.3, 'sine')

@@ -2,6 +2,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { box, cyl, toon, weld, type Piece } from './rig'
+import { buildSchool } from './school'
 
 export interface Box {
   x0: number
@@ -12,9 +13,28 @@ export interface Box {
   nav: boolean // true면 적도 막히고 길찾기에서 빠진다
 }
 
-export const boxes: Box[] = []
+/** 맵 하나가 가진 것 전부. 한 번 만들면 남겨 두고 다시 쓴다. */
+export interface World {
+  group: THREE.Group
+  boxes: Box[]
+  floor: Uint8Array<ArrayBuffer>
+  blocked: Uint8Array<ArrayBuffer>
+  gas: [number, number][] // 가스통 자리
+  lamps: THREE.Vector3[]
+}
+export const MAPS = [
+  { key: '', name: '밤골목', desc: '좁은 골목을 뱅뱅 돈다', win: '골목을 되찾았다', sky: 0x232a4d, ground: 0x4a3a44, lamp: 0xffb765 },
+  { key: '-school', name: '밤의 학교', desc: '넓은 운동장, 교실, 체육관', win: '학교를 되찾았다', sky: 0x1b2f3d, ground: 0x3f4438, lamp: 0xe6efd0 },
+]
+
+export const N = 41
+export const MID = 20
+// 지금 쓰는 맵. useWorld가 바꿔 끼운다.
+let boxes: Box[] = []
+let floor = new Uint8Array(N * N)
+let blocked = new Uint8Array(N * N)
+let lamps: THREE.Vector3[] = []
 export const CART: Box = { x0: -1.5, x1: 1.5, z0: -0.8, z1: 0.8, h: 2.3, nav: true }
-export const GAS_SPOTS: [number, number][] = []
 
 // ---------- 충돌과 광선 ----------
 
@@ -91,10 +111,6 @@ export function pushOut(p: THREE.Vector3, r: number, navOnly: boolean) {
 
 // ---------- 길찾기 ----------
 
-export const N = 41
-const MID = 20
-const floor = new Uint8Array(N * N)
-const blocked = new Uint8Array(N * N)
 const toCell = (v: number) => Math.max(0, Math.min(N - 1, Math.round(v / 2) + MID))
 const cellAt = (x: number, z: number) => toCell(z) * N + toCell(x)
 
@@ -174,7 +190,7 @@ export function clearPath(ax: number, az: number, bx: number, bz: number) {
   return true
 }
 
-function addBox(b: Box) {
+export function addBox(b: Box) {
   boxes.push(b)
   if (!b.nav) return
   for (let r = 0; r < N; r++)
@@ -249,7 +265,7 @@ function layout(): { blocks: Rect[]; lots: Rect[] } {
 
 const pick = <T>(a: T[]) => a[Math.floor(rnd() * a.length)]
 
-function canvasTex(w: number, h: number, draw: (c: CanvasRenderingContext2D) => void, repeat = false) {
+export function canvasTex(w: number, h: number, draw: (c: CanvasRenderingContext2D) => void, repeat = false) {
   const cv = document.createElement('canvas')
   cv.width = w
   cv.height = h
@@ -281,7 +297,93 @@ export function sign(text: string, bg: string, fg: string, vertical = false) {
   return new THREE.MeshBasicMaterial({ map: tex, color: 0xdddddd })
 }
 
-export function buildWorld(scene: THREE.Scene) {
+/** 여러 맵이 함께 쓰는 조명. 맵을 바꿔도 조명 수가 같아야 셰이더를 다시 만들지 않는다. */
+export function buildLights(scene: THREE.Scene) {
+  const cartLight = new THREE.PointLight(0xffc27a, 45, 13, 1.6)
+  cartLight.position.set(0, 2.9, 0)
+  scene.add(cartLight)
+  // 진짜 조명은 4개만 두고, 플레이어와 가까운 가로등으로 옮겨 다니게 한다.
+  const pool = [0, 1, 2, 3].map(() => {
+    const light = new THREE.PointLight(0xffb765, 0, 16, 1.7)
+    scene.add(light)
+    return { light, lamp: -1 }
+  })
+  const updateLamps = (p: THREE.Vector3, dt: number, power: number) => {
+    const near = lamps.map((l, i) => [i, (l.x - p.x) ** 2 + (l.z - p.z) ** 2]).sort((a, b) => a[1] - b[1]).slice(0, 4).map((a) => a[0])
+    for (const s of pool) {
+      const keep = near.includes(s.lamp)
+      s.light.intensity = THREE.MathUtils.damp(s.light.intensity, keep ? 60 * power : 0, keep ? 4 : 9, dt)
+      if (keep || s.light.intensity > 1.5) continue
+      const free = near.find((i) => !pool.some((o) => o.lamp === i))
+      if (free === undefined) continue
+      s.lamp = free
+      s.light.position.copy(lamps[free])
+    }
+  }
+  const resetLamps = (color: number) => {
+    for (const s of pool) {
+      s.lamp = -1
+      s.light.intensity = 0
+      s.light.color.set(color)
+    }
+  }
+  return { cartLight, updateLamps, resetLamps }
+}
+
+const made: World[] = []
+/** i번 맵으로 바꾼다. 처음 쓰는 맵은 이때 만든다. */
+export function useWorld(i: number, scene: THREE.Scene): World {
+  for (const w of made) if (w) w.group.visible = false
+  const fresh = !made[i]
+  const w = (made[i] ??= { group: new THREE.Group(), boxes: [], floor: new Uint8Array(N * N), blocked: new Uint8Array(N * N), gas: [], lamps: [] })
+  ;({ boxes, floor, blocked, lamps } = w)
+  if (fresh) {
+    scene.add(w.group)
+    i ? buildSchool(w) : buildAlley(w)
+  }
+  w.group.visible = true
+  return w
+}
+
+type Add = (w: number, h: number, d: number, c: number, x: number, y: number, z: number, ry?: number) => void
+/** 맵 한가운데의 포장마차 */
+export function buildCart(scene: THREE.Group, solid: Piece[], glow: Piece[], add: Add) {
+  for (const [x, z] of [[3.2, 1.8], [-3.1, 2], [2.6, 2.9], [-3.4, -1.6]]) {
+    add(0.42, 0.06, 0.42, 0x2f6fd0, x, 0.42, z)
+    for (const a of [-0.17, 0.17]) for (const b of [-0.17, 0.17]) add(0.05, 0.42, 0.05, 0x2f6fd0, x + a, 0.21, z + b)
+  }
+
+  // 광장 한가운데의 포장마차
+  boxes.push(CART)
+  for (const x of [-2, 0, 2]) blocked[cellAt(x, 0)] = 1
+  add(3, 0.85, 1.5, 0xd8402f, 0, 0.55, 0)
+  add(3.1, 0.08, 1.7, 0xd5d9de, 0, 1.02, 0)
+  for (const x of [-1.4, 1.4]) for (const z of [-0.7, 0.7]) add(0.06, 1.3, 0.06, 0xb0b5bd, x, 1.65, z)
+  for (let i = 0; i < 8; i++) add(0.43, 0.08, 2.1, i % 2 ? 0xf5f0e6 : 0xe2452f, -1.5 + i * 0.43, 2.35, 0)
+  for (let i = 0; i < 8; i++) {
+    add(0.43, 0.24, 0.05, i % 2 ? 0xf5f0e6 : 0xe2452f, -1.5 + i * 0.43, 2.2, 1.05)
+    add(0.43, 0.24, 0.05, i % 2 ? 0xf5f0e6 : 0xe2452f, -1.5 + i * 0.43, 2.2, -1.05)
+  }
+  add(0.9, 0.12, 0.7, 0x8f959e, -0.8, 1.12, 0)
+  add(0.8, 0.05, 0.6, 0xe0391e, -0.8, 1.18, 0) // 떡볶이
+  for (let i = 0; i < 7; i++) add(0.24, 0.07, 0.08, 0xffd9b8, -1.05 + (i % 4) * 0.17, 1.22, -0.18 + Math.floor(i / 4) * 0.28, i)
+  add(0.7, 0.18, 0.7, 0x8f959e, 0.5, 1.13, 0)
+  for (let i = 0; i < 5; i++) {
+    add(0.02, 0.5, 0.02, 0xd9b27a, 0.28 + i * 0.11, 1.4, 0.1)
+    add(0.08, 0.2, 0.04, 0xe8b878, 0.28 + i * 0.11, 1.32, 0.1)
+  }
+  for (const x of [-1, 1]) for (const z of [-0.75, 0.75]) solid.push({ g: cyl(0.22, 0.22, 0.08, 9), c: 0x222226, p: [x, 0.22, z], r: [Math.PI / 2, 0, 0] })
+  for (const x of [-0.9, 0, 0.9]) glow.push({ g: box(0.14, 0.2, 0.14), c: 0xffe9b0, p: [x, 2.1, 0] })
+  for (const side of [1, -1]) {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.48), sign('떡볶이 오뎅', '#fff3d0', '#c42a1a'))
+    m.position.set(0, 0.6, side * 0.77)
+    m.rotation.y = side > 0 ? 0 : Math.PI
+    scene.add(m)
+  }
+}
+
+function buildAlley({ group: scene, gas, lamps }: World) {
+  seed = 7
   const solid: Piece[] = []
   const glow: Piece[] = []
   const wallGeos: THREE.BufferGeometry[] = []
@@ -435,7 +537,6 @@ export function buildWorld(scene: THREE.Scene) {
 
   // 전봇대, 전선, 가로등. 건물 모서리 가운데 여유가 있는 곳에 세운다.
   const poles: [number, number][] = []
-  const lamps: THREE.Vector3[] = []
   const poleDirs: [number, number][] = []
   for (const [c0, r0, c1, r1] of blocks)
     for (const [c, q, dx, dz] of [[c0, r0, -1, -1], [c1, r0, 1, -1], [c0, r1, -1, 1], [c1, r1, 1, 1]]) {
@@ -523,7 +624,7 @@ export function buildWorld(scene: THREE.Scene) {
       add(w, 1.9, d, kind % 2 ? 0xc7352f : 0x2f62b5, x, 0.95, z)
       glow.push({ g: box(dx ? 0.06 : 0.8, 0.8, dx ? 0.8 : 0.06), c: 0xd8f2ff, p: [x - dx * 0.37, 1.35, z - dz * 0.37] })
       prop(x, z, w, d, 1.9)
-    } else if (k === 2 || k === 4) GAS_SPOTS.push([x, z])
+    } else if (k === 2 || k === 4) gas.push([x, z])
     else
       solid.push(
         { g: cyl(0.05, 0.2, 0.6, 8), c: 0xf0602a, p: [x, 0.33, z] },
@@ -531,41 +632,7 @@ export function buildWorld(scene: THREE.Scene) {
         { g: box(0.45, 0.05, 0.45), c: 0xf0602a, p: [x, 0.03, z] },
       )
   }
-  for (const [x, z] of [[3.2, 1.8], [-3.1, 2], [2.6, 2.9], [-3.4, -1.6]]) {
-    add(0.42, 0.06, 0.42, 0x2f6fd0, x, 0.42, z)
-    for (const a of [-0.17, 0.17]) for (const b of [-0.17, 0.17]) add(0.05, 0.42, 0.05, 0x2f6fd0, x + a, 0.21, z + b)
-  }
-
-  // 광장 한가운데의 포장마차
-  boxes.push(CART)
-  for (const x of [-2, 0, 2]) blocked[cellAt(x, 0)] = 1
-  add(3, 0.85, 1.5, 0xd8402f, 0, 0.55, 0)
-  add(3.1, 0.08, 1.7, 0xd5d9de, 0, 1.02, 0)
-  for (const x of [-1.4, 1.4]) for (const z of [-0.7, 0.7]) add(0.06, 1.3, 0.06, 0xb0b5bd, x, 1.65, z)
-  for (let i = 0; i < 8; i++) add(0.43, 0.08, 2.1, i % 2 ? 0xf5f0e6 : 0xe2452f, -1.5 + i * 0.43, 2.35, 0)
-  for (let i = 0; i < 8; i++) {
-    add(0.43, 0.24, 0.05, i % 2 ? 0xf5f0e6 : 0xe2452f, -1.5 + i * 0.43, 2.2, 1.05)
-    add(0.43, 0.24, 0.05, i % 2 ? 0xf5f0e6 : 0xe2452f, -1.5 + i * 0.43, 2.2, -1.05)
-  }
-  add(0.9, 0.12, 0.7, 0x8f959e, -0.8, 1.12, 0)
-  add(0.8, 0.05, 0.6, 0xe0391e, -0.8, 1.18, 0) // 떡볶이
-  for (let i = 0; i < 7; i++) add(0.24, 0.07, 0.08, 0xffd9b8, -1.05 + (i % 4) * 0.17, 1.22, -0.18 + Math.floor(i / 4) * 0.28, i)
-  add(0.7, 0.18, 0.7, 0x8f959e, 0.5, 1.13, 0)
-  for (let i = 0; i < 5; i++) {
-    add(0.02, 0.5, 0.02, 0xd9b27a, 0.28 + i * 0.11, 1.4, 0.1)
-    add(0.08, 0.2, 0.04, 0xe8b878, 0.28 + i * 0.11, 1.32, 0.1)
-  }
-  for (const x of [-1, 1]) for (const z of [-0.75, 0.75]) solid.push({ g: cyl(0.22, 0.22, 0.08, 9), c: 0x222226, p: [x, 0.22, z], r: [Math.PI / 2, 0, 0] })
-  for (const x of [-0.9, 0, 0.9]) glow.push({ g: box(0.14, 0.2, 0.14), c: 0xffe9b0, p: [x, 2.1, 0] })
-  for (const side of [1, -1]) {
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.48), sign('떡볶이 오뎅', '#fff3d0', '#c42a1a'))
-    m.position.set(0, 0.6, side * 0.77)
-    m.rotation.y = side > 0 ? 0 : Math.PI
-    scene.add(m)
-  }
-  const cartLight = new THREE.PointLight(0xffc27a, 45, 13, 1.6)
-  cartLight.position.set(0, 2.9, 0)
-  scene.add(cartLight)
+  buildCart(scene, solid, glow, add)
 
   // 바닥 표시선
   const paint: Piece[] = []
@@ -585,24 +652,4 @@ export function buildWorld(scene: THREE.Scene) {
   const paintMesh = new THREE.Mesh(weld(paint), new THREE.MeshLambertMaterial({ vertexColors: true }))
   paintMesh.receiveShadow = true
   scene.add(solidMesh, paintMesh, new THREE.Mesh(weld(glow), new THREE.MeshBasicMaterial({ vertexColors: true })))
-
-  // 진짜 조명은 4개만 두고, 플레이어와 가까운 가로등으로 옮겨 다니게 한다.
-  const pool = [0, 1, 2, 3].map(() => {
-    const light = new THREE.PointLight(0xffb765, 0, 16, 1.7)
-    scene.add(light)
-    return { light, lamp: -1 }
-  })
-  const updateLamps = (p: THREE.Vector3, dt: number, power: number) => {
-    const near = lamps.map((l, i) => [i, (l.x - p.x) ** 2 + (l.z - p.z) ** 2]).sort((a, b) => a[1] - b[1]).slice(0, 4).map((a) => a[0])
-    for (const s of pool) {
-      const keep = near.includes(s.lamp)
-      s.light.intensity = THREE.MathUtils.damp(s.light.intensity, keep ? 60 * power : 0, keep ? 4 : 9, dt)
-      if (keep || s.light.intensity > 1.5) continue
-      const free = near.find((i) => !pool.some((o) => o.lamp === i))
-      if (free === undefined) continue
-      s.lamp = free
-      s.light.position.copy(lamps[free])
-    }
-  }
-  return { cartLight, updateLamps }
 }

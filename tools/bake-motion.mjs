@@ -15,6 +15,8 @@ export const LIST = {
   death: [A, 'Death01', 20, 0, 1.5],
   getup: [B, 'LayToIdle', 20],
   throw: [B, 'OverhandThrow', 30, 0.18, 0.95, true], // 오른손에는 총이 있어서 왼손으로 던진다.
+  jab: [A, 'Punch_Jab', 30, 0.05, 0.75], // 왼손 주먹
+  hook: [B, 'Melee_Hook', 30, 0, 0.47, true],
   hit: [A, 'Hit_Chest', 30],
   help: [A, 'Fixing_Kneeling', 10],
   sprint: [A, 'Sprint_Loop', 24],

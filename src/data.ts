@@ -34,6 +34,12 @@ export const TORCH = { range: 5.4, angle: 0.4 }
 export const ROCKET = { radius: 3.4, speed: 21 }
 
 export const ROLL = { time: 0.5, speed: 8.5, cool: 0.45 }
+/** 근접 공격. 잽과 훅을 번갈아 친다. */
+export const MELEE = {
+  reach: 1.7, // 좀비 몸 둘레부터 잰 거리
+  jab: { time: 0.4, hit: 0.13, dmg: 38, knock: 4.5, stun: 0.7 },
+  hook: { time: 0.58, hit: 0.17, dmg: 65, knock: 9, stun: 1.3 },
+}
 export const GRENADE = { start: 3, max: 5, fuse: 1.25, radius: 4.8, dmg: 280 }
 
 export interface EnemyType {
@@ -226,12 +232,27 @@ export const SKILLS = [
   { gun: 3, name: '피의 계약', desc: '5초 동안 피해가 50% 늘고, 준 피해의 3%만큼 회복한다', time: 5, cool: 22 },
 ]
 
-export type BossMove = 'charge' | 'spit' | 'slam'
-export const BOSSES: Record<BossMove, { name: string; hint: string }> = {
+export type BasicMove = 'charge' | 'spit' | 'slam'
+export type BossMove = BasicMove | 'quake' | 'rain' | 'call' | 'rage'
+export const BOSSES: Record<BasicMove, { name: string; hint: string }> = {
   charge: { name: '돌진 두목', hint: '돌진을 피해 벽에 박게 하면 기절한다' },
   spit: { name: '독침 두목', hint: '입을 벌릴 때 머리를 쏘면 기절한다' },
   slam: { name: '점프 두목', hint: '착지한 직후에 쏘면 더 아프다' },
 }
+/** 골목대장이 기술을 준비하는 동안 띄우는 도움말 */
+export const KING_HINTS: Record<BossMove, string> = {
+  charge: '돌진! 벽에 박게 하면 기절한다',
+  spit: '독침! 입을 벌릴 때 머리를 쏴라',
+  slam: '점프! 빨간 원에서 벗어나라',
+  quake: '땅울림! 충격파가 닿는 순간 굴러라',
+  rain: '간판 세례! 멈추지 말고 움직여라',
+  call: '부하를 부른다! 머리를 쏴서 막아라',
+  rage: '골목대장이 화났다',
+}
+/** 땅울림: 충격파가 퍼지는 속도와 끝나는 거리. jump는 뛰는 힘이고, 다음 충격파까지 jump / 7초가 걸린다. 구르기의 대기 시간보다 길어야 다 피할 수 있다. */
+export const QUAKE = { speed: 8.5, reach: 15, dmg: 0.65, jump: 7.4 }
+/** 간판 세례: 떨어지는 시간과 맞는 거리 */
+export const RAIN = { fall: 1.15, radius: 1.6, dmg: 0.7 }
 export const CHARGE = { speed: 13, time: 1.1, stun: 2.8 }
 export const SLAM = { radius: 3.2, stun: 1.7 }
 

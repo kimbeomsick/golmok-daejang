@@ -30,6 +30,8 @@ export interface Hero extends Rig {
   full: Layer
   /** 왼손으로 던진다. 다리와 오른손은 하던 일을 계속한다. */
   toss: (speed: number) => void
+  /** 왼손으로 친다. */
+  jab: (name: 'jab' | 'hook') => void
   /** 맞아서 상체가 움찔한다. */
   flinch: () => void
   play: (name: ClipName, o?: PlayOpts) => void
@@ -251,8 +253,12 @@ export function bindHero(model: THREE.Object3D, def: Bones, mat: THREE.MeshToonM
   // 골반, 가슴, 머리, 왼팔 둘, 오른팔 둘, 왼다리 셋, 오른다리 셋
   const goal = Array.from({ length: 13 }, () => new THREE.Quaternion())
   const dash = new Float32Array(3 + 13 * 4)
-  const first = { throw: new Float32Array(dash.length), hit: new Float32Array(dash.length) }
-  readClip('throw', 0, first.throw)
+  const start = (name: ClipName) => {
+    const f = new Float32Array(3 + 13 * 4)
+    readClip(name, 0, f)
+    return f
+  }
+  const first = { throw: start('throw'), jab: start('jab'), hook: start('hook'), hit: new Float32Array(dash.length) }
   readClip('hit', 10, first.hit) // 마지막 자세가 똑바로 선 자세다.
   const q3 = new THREE.Quaternion()
   const at3 = new THREE.Vector3()
@@ -270,6 +276,7 @@ export function bindHero(model: THREE.Object3D, def: Bones, mat: THREE.MeshToonM
     root, body, torso, head, armL, armR, legL, legR, tail, mat, grip, hold, full,
     play: (name, o) => full.play(name, o),
     toss: (speed) => arm.play('throw', { speed, fade: 0.08 }),
+    jab: (name) => arm.play(name, { speed: name === 'jab' ? 1.5 : 1.7, fade: 0.06 }),
     flinch: () => hurt.play('hit', { fade: 0.05 }),
     reset: () => [full, arm, hurt].forEach((l) => l.stop(true)),
     cross: Math.atan((armR.position.x - armL.position.x) / (grip + 0.2)),
@@ -329,7 +336,7 @@ export function bindHero(model: THREE.Object3D, def: Bones, mat: THREE.MeshToonM
       waist.quaternion.identity().slerp(read(1, q), loose * (1 - fast * 0.4))
       const strafe = vx * calm * 0.035 // 옆걸음을 할 때 가는 쪽으로 기운다.
       waist.quaternion.premultiply(q.setFromEuler(e.set(clamp(vz - lag.z, -4, 4) * 0.05 * loose - spinning * 0.12, m.pivot * 0.45, (roll - clamp(vx - lag.x, -4, 4) * 0.04) * loose - strafe)))
-      sway(arm, first.throw, 0.25)
+      sway(arm, first[arm.name === 'jab' || arm.name === 'hook' ? arm.name : 'throw'], arm.name === 'throw' ? 0.25 : arm.name === 'jab' ? 1.3 : 0.7)
       sway(hurt, first.hit, 1)
 
       // 평소 자세를 먼저 정한다.

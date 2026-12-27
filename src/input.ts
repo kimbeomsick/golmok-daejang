@@ -1,6 +1,9 @@
 // 키보드, 마우스, 게임패드 입력을 매 프레임 하나의 상태로 합친다.
 import { triggersOn } from './dualsense'
 
+/** 설정 화면에서 바꾸는 값 */
+export const feel = { mouse: 1, pad: 1, flip: false, rumble: 1 }
+
 export const input = {
   device: 'kbm' as 'kbm' | 'pad',
   moveX: 0,
@@ -14,6 +17,8 @@ export const input = {
   firePressed: false,
   reload: false,
   roll: false, // 구르기
+  melee: false, // 근접 공격
+  settings: false, // 설정 화면
   grenade: false,
   turn: false,
   pause: false,
@@ -86,14 +91,16 @@ export function pollInput(dt: number) {
   const k = (c: string) => (keys.has(c) ? 1 : 0)
   input.moveX = k('KeyD') - k('KeyA')
   input.moveY = k('KeyW') - k('KeyS')
-  input.lookX = mdx * 0.0022
-  input.lookY = mdy * 0.0022
+  input.lookX = mdx * 0.0022 * feel.mouse
+  input.lookY = mdy * 0.0022 * feel.mouse * (feel.flip ? -1 : 1)
   input.aim = mouse.has(2)
   input.fire = mouse.has(0)
   input.firePressed = mousePressed
   input.sprint = keys.has('ShiftLeft')
   input.reload = pressed.has('KeyR')
-  input.roll = pressed.has('Space') || pressed.has('KeyF')
+  input.roll = pressed.has('Space')
+  input.melee = pressed.has('KeyF')
+  input.settings = pressed.has('KeyO')
   input.grenade = pressed.has('KeyG') || middlePressed
   input.turn = pressed.has('KeyQ')
   input.pause = pressed.has('KeyP') || pressed.has('Escape')
@@ -136,15 +143,15 @@ export function pollInput(dt: number) {
     if (input.device === 'pad') {
       input.moveX = lx
       input.moveY = -ly
-      input.lookX = curve(rx) * 3.4 * dt
-      input.lookY = curve(ry) * 2.2 * dt
+      input.lookX = curve(rx) * 3.4 * dt * feel.pad
+      input.lookY = curve(ry) * 2.2 * dt * feel.pad * (feel.flip ? -1 : 1)
       input.aim = now[6]
       input.fire = now[7]
       input.firePressed = hit(7)
-      input.sprint = padSprint || now[1]
+      input.sprint = padSprint
+      input.melee = hit(1)
       input.reload = hit(2)
       input.roll = hit(0)
-      input.power = hit(2)
       input.grenade = hit(3)
       input.confirm = hit(0)
       input.turn = hit(11)
@@ -152,7 +159,6 @@ export function pollInput(dt: number) {
       input.navY = (hit(13) ? 1 : 0) - (hit(12) ? 1 : 0)
       input.use = hit(0)
       input.skill = hit(4)
-      input.shake = hit(3)
       input.dpad = [12, 15, 13, 14].findIndex(hit)
       input.hold = now[4]
       input.multi = hit(8)
@@ -170,14 +176,14 @@ export function pollInput(dt: number) {
 }
 
 export function rumble(strong: number, weak: number, ms: number) {
-  if (input.device !== 'pad') return
+  if (input.device !== 'pad' || !feel.rumble) return
   for (const p of navigator.getGamepads())
     void p?.vibrationActuator
-      ?.playEffect('dual-rumble', { duration: ms, strongMagnitude: strong, weakMagnitude: weak })
+      ?.playEffect('dual-rumble', { duration: ms, strongMagnitude: strong * feel.rumble, weakMagnitude: weak * feel.rumble })
       .catch(() => {})
 }
 
 /** 메뉴를 보는 동안에도 세상이 흐를 때 캐릭터가 멋대로 움직이지 않게 한다. */
 export function blankInput() {
-  Object.assign(input, { moveX: 0, moveY: 0, lookX: 0, lookY: 0, aim: false, fire: false, sprint: false, firePressed: false, reload: false, roll: false, grenade: false, turn: false, weapon: -1, dpad: -1, cycle: 0, use: false, next: false, skill: false, hold: false })
+  Object.assign(input, { moveX: 0, moveY: 0, lookX: 0, lookY: 0, aim: false, fire: false, sprint: false, firePressed: false, reload: false, roll: false, melee: false, grenade: false, turn: false, weapon: -1, dpad: -1, cycle: 0, use: false, next: false, skill: false, hold: false })
 }

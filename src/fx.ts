@@ -139,6 +139,12 @@ export class Fx {
     this.hNext = (this.hNext + 1) % 80
   }
 
+  clearHoles() {
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0)
+    for (let i = 0; i < 80; i++) this.holes.setMatrixAt(i, zero)
+    this.holes.instanceMatrix.needsUpdate = true
+  }
+
   muzzle(at: THREE.Vector3, big: number, dir?: THREE.Vector3) {
     this.flash.position.copy(at)
     this.flash.scale.setScalar(big * (0.8 + Math.random() * 0.5))
