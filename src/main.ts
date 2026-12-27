@@ -1,12 +1,13 @@
 import * as THREE from 'three'
 import { faint, sfx, unlockAudio } from './audio'
-import { BOSSES, CHARGE, DIRECTOR, ENEMIES, EVENTS as SURPRISE, EVENT_NAMES, EVOS, GRENADE, QUESTS, ROCKET, SKILLS, SLAM, TORCH, UPGRADES, WEAPONS, newMods, xpNeed, type BossMove, type EnemyType, type EventKind, type RunState, type Upgrade } from './data'
+import { BOSSES, CHARGE, DIRECTOR, DPAD, ENEMIES, EVENTS as SURPRISE, EVENT_NAMES, EVOS, GRENADE, QUESTS, ROCKET, ROLL, SKILLS, SLAM, TORCH, UPGRADES, WEAPONS, levelOf, newMods, nextLevel, ownedList, xpNeed, type BossMove, type EnemyType, type EventKind, type RunState, type Upgrade } from './data'
+import { OFF, askTriggers, buzz, click, initTriggers, resist, setTriggers, triggersOn, triggersSupported } from './dualsense'
 import { Fx } from './fx'
 import { blankInput, input, pollInput, rumble } from './input'
 import { MAX_PLAYERS, hostRoom, joinRoom, leaveNet, net, send, sendTo, type Msg } from './net'
 import { BANK_RATE, CHAR_PRICE, PERKS, PERK_MAX, perkPrice, save, store } from './save'
 import { FILTERS, RES, Retro } from './retro'
-import { CORDELIA, GOTH, KNIGHT, RAVEN, ROOM, STALLS, STAND_IN, SUNNY, VOICES, buildRoom, goodsOf, nameSign, rollStock, won as wonText } from './shop'
+import { CORDELIA, GOTH, KNIGHT, RAVEN, ROOM, STALLS, STAND_IN, SUNNY, VOICES, buildRoom, goodsOf, nameSign, rollStock, won as wonText, type Goods } from './shop'
 import { MUZZLE, buildGuns, buildRig, cone, cyl, furColor, toon, weld, type Rig } from './rig'
 import { buildKnight } from './knight'
 import { MODELS, loadModel, type Hero, type Motion } from './model'
@@ -81,6 +82,42 @@ document.querySelectorAll<HTMLElement>('.look .filter').forEach((b) => (b.onclic
 const [res0, filter0] = JSON.parse(localStorage.getItem('alley-look') ?? '[0,0]')
 setLook(res0, filter0)
 
+const trigButtons = document.querySelectorAll<HTMLButtonElement>('.look .trig')
+function showTriggers(note = '') {
+  trigButtons.forEach((b) => {
+    b.hidden = !triggersSupported
+    b.textContent = note || (triggersOn() ? `듀얼센스 트리거 ${triggersOn()}대 켜짐 (더 연결)` : '듀얼센스 트리거 연결 (마우스로 클릭)')
+  })
+}
+trigButtons.forEach((b) => (b.onclick = () => {
+  b.blur()
+  askTriggers().catch((e) => {
+    console.warn('듀얼센스를 연결하지 못했다', e)
+    showTriggers('연결 실패, 다시 누르기')
+  })
+}))
+initTriggers(showTriggers)
+showTriggers()
+
+/** 지금 든 총에 맞춰 적응형 트리거의 느낌을 바꾼다. */
+function updateTriggers() {
+  const p = player
+  // 메뉴에서도 걸리게 해서 연결됐는지 바로 알 수 있다.
+  if (!POWERS[power]) return setTriggers(OFF, OFF)
+  const f = (v: number) => Math.max(1, Math.round((v * POWERS[power]) / 100))
+  if (state === 'title' || state === 'pause') return setTriggers(OFF, click(2, 4, f(8)))
+  if (state !== 'play' || inShop || p.dead) return setTriggers(OFF, OFF)
+  const w = run.guns[p.weapon]
+  const heavy = !w.auto && p.weapon > 0
+  const aim = resist(2, f(heavy ? 4 : 2))
+  // 탄창이 비었거나 장전하는 동안에는 방아쇠가 헐거워진다.
+  if (p.mag[p.weapon] <= 0 || p.reload > 0) return setTriggers(aim, OFF)
+  if (!w.auto) return setTriggers(aim, click(2, 4, f(heavy ? 8 : 5)))
+  const torch = p.weapon === 4
+  if (!input.fire) return setTriggers(aim, resist(3, f(torch ? 2 : 4)))
+  setTriggers(aim, torch ? buzz(3, f(3), 40) : buzz(3, f(8), w.rate * run.mods.rate * (using(RAVEN) ? 1.6 : 1)))
+}
+
 // ---------- 플레이어 ----------
 
 let rig = buildKnight()
@@ -102,10 +139,10 @@ useRig(rig)
 const player = {
   pos: V(0, 0, 3.4), vel: V(), yaw: 0, pitch: 0, face: 0, turnLeft: 0,
   aim: 0, weapon: 0, cool: 0, reload: 0, reloadMax: 1, mag: [0, 0, 0],
-  bloom: 0, kickT: 0, kicked: false, recoil: 0, step: 0, raise: 0, hurtT: 0, queued: 0, dead: false,
+  bloom: 0, rollT: 0, rollCd: 0, rollDir: V(), dodged: false, recoil: 0, step: 0, raise: 0, hurtT: 0, queued: 0, dead: false,
   punch: 0, throwT: 0, safeT: 0, skillT: 0, skillCd: 0,
 }
-const STILL: Motion = { speed: 0, dir: 0, turn: 0, aim: 0, kick: 0 }
+const STILL: Motion = { speed: 0, dir: 0, turn: 0, aim: 0, tuck: 0 }
 let motion = STILL
 let run: RunState
 const magSize = (w: number) => Math.round(run.guns[w].mag * run.mods.mag)
@@ -117,7 +154,7 @@ function refillMags() {
 
 function newRun() {
   run = { mods: newMods(), maxHp: 100, hp: 100, skills: { orbit: 0, zap: 0, pulse: 0, trail: 0 }, guns: WEAPONS.map((w) => ({ ...w })), evolved: WEAPONS.map(() => false), picks: [], owned: WEAPONS.map((_, i) => i === 0 || i === SKILLS[charSel].gun), cash: 0, earned: 0, banked: 0, bought: 0, quest: null, reserve: WEAPONS.map((w) => w.reserve), grenades: GRENADE.start }
-  Object.assign(player, { yaw: 0, pitch: 0, face: 0, turnLeft: 0, weapon: SKILLS[charSel].gun, cool: 0, reload: 0, kickT: 0, bloom: 0, recoil: 0, punch: 0, throwT: 0, safeT: 0, skillT: 0, skillCd: 0, dead: false, mag: WEAPONS.map((w) => w.mag) })
+  Object.assign(player, { yaw: 0, pitch: 0, face: 0, turnLeft: 0, weapon: SKILLS[charSel].gun, cool: 0, reload: 0, rollT: 0, rollCd: 0, bloom: 0, recoil: 0, punch: 0, throwT: 0, safeT: 0, skillT: 0, skillCd: 0, dead: false, mag: WEAPONS.map((w) => w.mag) })
   PERKS.forEach((p, i) => p.apply(run, save.perks[i]))
   for (const g of guns) (g.material as THREE.MeshToonMaterial).emissive.set(0)
   player.pos.set(0, 0, 3.4)
@@ -426,6 +463,48 @@ document.querySelectorAll<HTMLButtonElement>('.pace button').forEach((b) => (b.o
 }))
 setPace(clamp(Math.round(Number(localStorage.getItem('alley-pace'))) || 1, 1, 3))
 
+// ---------- 얻은 것 보기 ----------
+
+function el(tag: string, text = '', cls = '') {
+  const e = document.createElement(tag)
+  e.textContent = text
+  e.className = cls
+  return e
+}
+function chipsOf() {
+  return ownedList(run).map((o) => {
+    const c = el('span', o.icon, `${o.auto ? 'auto' : ''} ${o.lv === '사용함' ? 'used' : ''}`)
+    if (o.lv) c.append(el('b', o.lv))
+    return c
+  })
+}
+/** 카드 화면과 결과 화면에 얻은 것을 띄운다. 없으면 제목까지 숨긴다. */
+function showMine(id: string) {
+  const box = $(id).querySelector<HTMLElement>('.mine')!
+  const chips = chipsOf()
+  box.hidden = !chips.length
+  box.querySelector('.chips')!.replaceChildren(...chips)
+}
+/** 일시정지 화면의 자세한 목록 */
+function showBuild() {
+  const all = ownedList(run)
+  const skill = SKILLS[charSel]
+  const part = (title: string, list: { name: string; desc: string; lv: string }[]) => {
+    const ul = el('ul')
+    ul.append(...list.map((o) => {
+      const li = el('li', o.name)
+      li.append(el('b', o.lv), el('small', o.desc))
+      return li
+    }))
+    return [el('h3', title), list.length ? ul : el('p', '아직 없다. 레벨을 올리거나 상점에서 얻는다')]
+  }
+  $('build').replaceChildren(
+    ...part('능력', [{ name: skill.name, desc: skill.desc, lv: '고유' }, ...all.filter((o) => o.auto)]),
+    ...part('강화', all.filter((o) => !o.auto)),
+  )
+  $('build').scrollTop = 0
+}
+
 function toggleHelp() {
   $('help').hidden = !$('help').hidden
   sfx.ui()
@@ -435,9 +514,13 @@ showPurse()
 function setState(s: State) {
   state = s
   if (s === 'title') showPurse()
-  if (s === 'pause') $('pauset').textContent = online() ? '같이 하는 중에는 멈추지 않는다' : '일시정지'
+  if (s === 'pause') {
+    showBuild()
+    $('pauset').textContent = online() ? '같이 하는 중에는 멈추지 않는다' : '일시정지'
+  }
+  if (s === 'cards' || s === 'over') showMine(s)
   for (const id of ['title', 'select', 'lobby', 'cards', 'talk', 'pause', 'over']) $(id).classList.toggle('on', id === s)
-  $('hud').classList.toggle('on', s !== 'title' && s !== 'select' && s !== 'lobby' && s !== 'talk' && !(s === 'over' && winning()))
+  $('hud').classList.toggle('on', s !== 'title' && s !== 'select' && s !== 'lobby' && s !== 'talk' && s !== 'pause' && !(s === 'over' && winning()))
   if (s === 'play') lockMouse()
   else if (document.pointerLockElement) document.exitPointerLock()
 }
@@ -649,6 +732,8 @@ function openCards() {
       const desc = document.createElement('span')
       desc.textContent = u.desc
       b.append(tag, name, desc)
+      const lv = nextLevel(run, u)
+      if (lv) tag.after(el('b', lv, 'lv'))
       const mat = EVOS.findIndex((v, k) => v.need === u.name && run.owned[k] && !run.evolved[k])
       if (mat >= 0 && !run.picks.includes(u.name)) b.append(Object.assign(document.createElement('small'), { textContent: `${WEAPONS[mat].name} 진화 재료` }))
       b.onclick = () => chooseCard(i)
@@ -674,7 +759,7 @@ function chooseCard(i: number) {
   // 쏘던 중에 카드가 떠서 잘못 눌리는 것을 막는다.
   if (state !== 'cards' || performance.now() - cardAt < 450) return
   cardPicks[i].apply(run)
-  run.picks.push(cardPicks[i].name)
+  if (cardPicks[i].icon !== '진화') run.picks.push(cardPicks[i].name)
   refillMags() // 탄창 카드를 골랐으면 늘어난 만큼 채운다.
   sfx.pickup()
   // 카드를 고른 직후 포위당하지 않게 둘레를 밀쳐 낸다.
@@ -808,6 +893,42 @@ $('keys').onclick = () => {
   toggleHelp()
 }
 $('resume').onclick = () => setState('play')
+
+const SHAKES = [0, 25, 50, 75, 100, 150]
+const shakeButtons = document.querySelectorAll<HTMLButtonElement>('.look .shake')
+/** 화면 흔들림 세기를 SHAKES의 i번째로 바꾼다. */
+function setShake(i: number) {
+  fx.shakeScale = SHAKES[i] / 100
+  localStorage.setItem('alley-shake', String(SHAKES[i]))
+  shakeButtons.forEach((b) => (b.textContent = `화면 흔들림 ${SHAKES[i] ? `${SHAKES[i]}%` : '끔'} (C / ${b.closest('#pause') ? '← →' : 'Y'})`))
+}
+const shakeNow = () => SHAKES.indexOf(Math.round(fx.shakeScale * 100))
+const nextShake = () => setShake((shakeNow() + 1) % SHAKES.length)
+shakeButtons.forEach((b) => (b.onclick = () => {
+  b.blur()
+  nextShake()
+}))
+const POWERS = [0, 25, 50, 75, 100]
+let power = 4
+const powerButtons = document.querySelectorAll<HTMLButtonElement>('.look .power')
+const powerText = () => `트리거 세기 ${POWERS[power] ? `${POWERS[power]}%` : '끔'}`
+/** 적응형 트리거의 저항과 진동 세기를 POWERS의 i번째로 바꾼다. */
+function setPower(i: number) {
+  power = i
+  localStorage.setItem('alley-trigger', String(POWERS[i]))
+  powerButtons.forEach((b) => {
+    b.hidden = !triggersSupported
+    b.textContent = `${powerText()} (${b.closest('#pause') ? 'T / X' : 'T'})`
+  })
+}
+powerButtons.forEach((b) => (b.onclick = () => {
+  b.blur()
+  setPower((power + 1) % POWERS.length)
+}))
+const power0 = POWERS.indexOf(Number(localStorage.getItem('alley-trigger') ?? 100))
+setPower(power0 < 0 ? 4 : power0)
+const shake0 = SHAKES.indexOf(Number(localStorage.getItem('alley-shake') ?? 100))
+setShake(shake0 < 0 ? 4 : shake0)
 
 let msgT = 0
 function message(t: string) {
@@ -947,7 +1068,7 @@ function enterShop() {
   for (const n of npcs) scene.add(n.rig.root, n.sign)
   player.pos.set(ROOM.x + [0, 1.2, -1.2, 2.4][net.slot], 0, 3)
   player.vel.set(0, 0, 0)
-  player.yaw = player.face = player.pitch = player.reload = 0
+  player.yaw = player.face = player.pitch = player.reload = player.rollT = 0
   message('떡볶이 포차')
   sfx.pickup()
 }
@@ -1041,7 +1162,7 @@ function questHit(kind: string) {
 }
 
 // 대화창
-interface Option { label: string; note?: string; price?: number; off?: string | false; run: () => void }
+interface Option { label: string; note?: string; price?: number; off?: string | false; goods?: Goods; run: () => void }
 let talker: Npc | null = null
 let options: Option[] = []
 let optSel = 0
@@ -1050,6 +1171,9 @@ let chatN = 0
 
 function say(text: string, opts: Option[], sel = 0) {
   options = opts
+  const shop = opts.some((o) => o.goods)
+  $('talk').classList.toggle('shop', shop)
+  $('talkkeys').textContent = input.device === 'pad' ? `십자키 고르기, A ${shop ? '사기' : '정하기'}, B 나가기` : `방향키 고르기, Enter ${shop ? '사기' : '정하기'}, Esc 나가기`
   talkTick = null
   $('gauge').hidden = true
   $('talkname').textContent = CHARS[talker!.role].name
@@ -1057,9 +1181,14 @@ function say(text: string, opts: Option[], sel = 0) {
   $('talkcash').textContent = wonText(run.cash)
   $('opts').replaceChildren(...opts.map((o, i) => {
     const b = document.createElement('button')
-    b.append(Object.assign(document.createElement('span'), { textContent: o.label }))
-    b.append(Object.assign(document.createElement('em'), { textContent: o.off || (o.price ? wonText(o.price) : '') }))
-    if (o.note) b.append(Object.assign(document.createElement('small'), { textContent: o.note }))
+    const right = o.off || (o.price ? wonText(o.price) : '')
+    const lv = o.goods?.keep && !o.off && nextLevel(run, o.goods)
+    if (o.goods) b.append(el('i', o.goods.icon))
+    b.append(el('span', o.label))
+    if (lv) b.append(el('u', lv))
+    b.append(el('em', right))
+    if (o.note) b.append(el('small', o.note))
+    b.classList.toggle('plain', !right)
     b.classList.toggle('off', !!o.off || (o.price ?? 0) > run.cash)
     b.onclick = () => choose(i)
     b.onmouseenter = () => selectOpt(i)
@@ -1070,6 +1199,49 @@ function say(text: string, opts: Option[], sel = 0) {
 function selectOpt(i: number) {
   optSel = i
   ;[...$('opts').children].forEach((b, k) => b.classList.toggle('sel', k === i))
+  if ($('talk').classList.contains('shop')) showDetail(options[i])
+}
+/** 상점 오른쪽 종이에 고른 물건을 자세히 적는다. */
+function showDetail(o: Option) {
+  const g = o.goods
+  const rows = (list: [string, string | HTMLElement][], cls = '') => {
+    const dl = el('dl', '', cls)
+    for (const [k, v] of list) {
+      const dd = el('dd')
+      dd.append(v)
+      dl.append(el('dt', k), dd)
+    }
+    return dl
+  }
+  if (!g) {
+    const chips = el('div', '', 'chips')
+    chips.append(...chipsOf())
+    $('detail').replaceChildren(el('h4', '내 상태'), rows([['체력', `${Math.ceil(run.hp)} / ${run.maxHp}`], ['수류탄', `${run.grenades} / ${GRENADE.max}`], ['가진 돈', wonText(run.cash)]]), ...(chips.childElementCount ? [el('div', '지금까지 얻은 것'), chips] : []))
+    return
+  }
+  const price = o.price ?? 0
+  const parts: HTMLElement[] = [el('h4', g.name)]
+  const lv = g.keep && nextLevel(run, g)
+  if (lv && !o.off) parts.push(el('div', levelOf(run, g.name) ? lv : `${lv} (처음)`, 'lv'))
+  parts.push(el('div', g.desc))
+  if (g.gun !== undefined) {
+    const w = run.guns[g.gun]
+    const bar = (v: number) => {
+      const box = el('div', '', 'gaugebar')
+      const b = el('b')
+      b.style.width = `${clamp(v, 0.04, 1) * 100}%`
+      box.append(b)
+      return box
+    }
+    parts.push(rows([['피해', bar((w.dmg * Math.max(1, w.pellets)) / 170)], ['연사', bar(w.rate / 10)], ['탄창', bar(w.mag / 60)]]))
+    parts.push(el('div', input.device === 'pad' ? `십자키 ${'↑→↓←'[DPAD.findIndex((d) => d.includes(g.gun!))]}로 든다` : `${g.gun + 1}번 키로 든다`))
+  }
+  const cost = el('span', wonText(price))
+  if (price < g.price) cost.prepend(el('s', wonText(g.price)))
+  const lack = price - run.cash
+  if (o.off) parts.push(el('div', o.off, 'why sum'))
+  else parts.push(rows([['가격', cost], ['가진 돈', wonText(run.cash)], lack > 0 ? ['모자란 돈', el('span', wonText(lack), 'why')] : ['사고 나면', wonText(-lack)]], 'sum'))
+  $('detail').replaceChildren(...parts)
 }
 function choose(i: number) {
   const o = options[i]
@@ -1098,7 +1270,7 @@ function closeTalk() {
 function updateTalk(real: number) {
   talkTick?.(real)
   if (state !== 'talk') return
-  const move = input.nav + input.navY * 2
+  const move = input.nav || input.navY
   if (move) {
     selectOpt(clamp(optSel + move, 0, options.length - 1))
     sfx.ui()
@@ -1126,10 +1298,11 @@ function goodsMenu(text: string, sel = 0) {
   const seller = (role: number): number => (here(role) ? role : seller(STAND_IN[role]))
   const list = CHARS.map((_, role) => role).filter((role) => seller(role) === me).flatMap((role) => goodsOf(role, run, stock).map((g) => ({ g, role })))
   const opts = list.map(({ g, role }, i): Option => ({
-    label: g.name, note: g.desc, off: g.off?.(run), price: Math.round(g.price * (role === RAVEN ? discount : 1)),
+    label: g.name, goods: g, off: g.off?.(run), price: Math.round(g.price * (role === RAVEN ? discount : 1)),
     run: () => {
       const had = [...run.owned]
       g.buy(run)
+      if (g.keep) run.picks.push(g.name)
       const got = run.owned.findIndex((o, k) => o && !had[k])
       if (got >= 0) player.weapon = got
       refillMags()
@@ -1168,6 +1341,7 @@ const EVENTS: Record<number, { name: string; note: string; run: () => void }> = 
           run.maxHp -= 20
           run.hp = Math.min(run.hp, run.maxHp)
           run.mods.dmg = run.mods.dmg.map((d) => d * 1.3)
+          run.picks.push('저주 거래')
           sfx.zap()
           mainMenu('계약 성립. 조금 어지러운 건 정상이야.')
         },
@@ -1193,6 +1367,7 @@ const EVENTS: Record<number, { name: string; note: string; run: () => void }> = 
           } else {
             run.hp = Math.max(1, run.hp - 20)
             run.mods.speed *= 1.1
+            run.picks.push('불지옥 떡볶이')
             sfx.hurt()
             mainMenu('앗, 불지옥 맛이다! 체력이 20 깎였지만 발이 10% 빨라졌어!')
           }
@@ -1262,11 +1437,12 @@ const round3 = (v: THREE.Vector3) => [v.x, v.y, v.z].map((n) => Math.round(n * 1
 const vec = (a: number[]) => V(Number(a[0]) || 0, Number(a[1]) || 0, Number(a[2]) || 0)
 
 /** 매 프레임 주고받는 한 사람의 상태 */
-interface Pose { p: number[]; f: number; y: number; q: number; v: number[]; w: number; a: boolean; k: number; h: number; m: number; d: boolean; s: boolean; r: boolean }
+interface Pose { p: number[]; f: number; y: number; q: number; v: number[]; w: number; a: boolean; o: boolean; h: number; m: number; d: boolean; s: boolean; r: boolean }
 interface Mate {
   slot: number; char: number; rig: Hero | null; guns: THREE.Mesh[]; tag: THREE.Sprite
   pos: THREE.Vector3; goal: THREE.Vector3; face: number; pose: Pose | null
   hp: number; maxHp: number; dead: boolean; ready: boolean
+  rollT: number
 }
 let mates: Mate[] = []
 let ready = false // 다음 웨이브로 갈 준비를 마쳤다.
@@ -1274,15 +1450,16 @@ let helping = false // 쓰러진 친구 곁에 있다.
 let helpT = 0
 let wipeT = 0 // 모두 쓰러진 뒤 지난 시간
 let sendT = 0
+let cardT = 0 // 카드를 열어 둔 시간
 
 /** 좀비가 노릴 수 있는 사람. 쓰러졌거나 상점에 있으면 빠진다. */
-interface Actor { pos: THREE.Vector3; mate: Mate | null; yaw: () => number }
-const me: Actor = { pos: player.pos, mate: null, yaw: () => player.yaw }
+interface Actor { pos: THREE.Vector3; mate: Mate | null; yaw: () => number; rolling: () => boolean }
+const me: Actor = { pos: player.pos, mate: null, yaw: () => player.yaw, rolling: () => player.rollT > 0 }
 let live: Actor[] = [me]
 function refreshLive() {
   live = []
   if (!player.dead && !inShop) live.push(me)
-  for (const m of mates) if (!m.dead && m.pos.x < 200) live.push({ pos: m.pos, mate: m, yaw: () => m.pose?.y ?? 0 })
+  for (const m of mates) if (!m.dead && m.pos.x < 200) live.push({ pos: m.pos, mate: m, yaw: () => m.pose?.y ?? 0, rolling: () => !!m.pose?.o })
 }
 const anyAlive = () => !player.dead || mates.some((m) => !m.dead)
 const preyOf = (e: Enemy) => live.reduce<Actor | null>((a, b) => (!a || b.pos.distanceToSquared(e.pos) < a.pos.distanceToSquared(e.pos) ? b : a), null)
@@ -1326,7 +1503,7 @@ function addMate(slot: number, char: number): Mate {
   map.colorSpace = THREE.SRGBColorSpace
   const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map, fog: false, depthTest: false }))
   tag.scale.set(1.3, 0.325, 1)
-  const m: Mate = { slot, char, rig: null, guns: [], tag, pos: V(0, 0, 3.4), goal: V(0, 0, 3.4), face: 0, pose: null, hp: 100, maxHp: 100, dead: false, ready: false }
+  const m: Mate = { slot, char, rig: null, guns: [], tag, pos: V(0, 0, 3.4), goal: V(0, 0, 3.4), face: 0, pose: null, hp: 100, maxHp: 100, dead: false, ready: false, rollT: 0 }
   mates.push(m)
   mates.sort((a, b) => a.slot - b.slot)
   // 같은 캐릭터를 여럿이 고를 수 있으므로 몸을 새로 만든다.
@@ -1359,6 +1536,7 @@ function takePose(m: Mate, p: Pose) {
   if (!Array.isArray(p?.p) || !p.p.every(Number.isFinite) || !Array.isArray(p.v)) return
   if (!m.pose || Math.hypot(p.p[0] - m.pos.x, p.p[1] - m.pos.z) > 6) m.pos.set(p.p[0], 0, p.p[1]) // 상점을 드나들 때는 곧바로 옮긴다.
   m.goal.set(p.p[0], 0, p.p[1])
+  if (p.o && !m.pose?.o) m.rollT = ROLL.time
   Object.assign(m, { pose: p, hp: p.h, maxHp: p.m, dead: p.d, ready: p.r })
 }
 
@@ -1379,18 +1557,22 @@ function updateMates(dt: number) {
     r.root.position.copy(m.pos)
     r.root.rotation.y = m.face
     m.tag.position.set(m.pos.x, m.dead ? 1.1 : 2.35, m.pos.z)
-    r.body.rotation.x = damp(r.body.rotation.x, m.dead ? Math.PI / 2 : 0, 7, dt)
-    r.body.position.y = damp(r.body.position.y, m.dead ? 0.15 : p.k * 0.12, 9, dt)
+    m.rollT = m.dead ? 0 : Math.max(0, m.rollT - dt)
+    let tuck = 0
+    if (m.dead) {
+      r.body.rotation.x = damp(r.body.rotation.x, Math.PI / 2, 5, dt)
+      r.body.position.y = damp(r.body.position.y, 0.15, 5, dt)
+    } else tuck = rollBody(r.body, m.rollT)
     const sp = m.dead ? 0 : Math.hypot(p.v[0], p.v[1])
     const lift = p.a ? Math.PI / 2 + p.q : 0.75
     const turn = (g: THREE.Object3D, x: number, y: number, z: number) => g.rotation.set(damp(g.rotation.x, x, 18, dt), damp(g.rotation.y, y, 18, dt), damp(g.rotation.z, z, 18, dt))
-    turn(r.torso, p.k * 0.35, 0, 0)
+    turn(r.torso, -tuck * 0.9, 0, 0)
     turn(r.head, p.a ? p.q * 0.6 : 0, 0, 0)
-    turn(r.armR, lift, 0, -0.12)
-    turn(r.armL, p.k ? -p.k * 0.8 : lift + 0.1, 0, r.cross)
+    turn(r.armR, tuck ? 1.3 : lift, 0, -0.12)
+    turn(r.armL, tuck ? 1.3 : lift + 0.1, 0, tuck ? 0.3 : r.cross)
     r.mat.emissive.set(p.s ? 0x553a10 : 0)
     m.guns.forEach((g, i) => (g.visible = i === p.w))
-    r.sync(dt, m.dead ? STILL : { speed: sp, dir: sp > 0.3 ? angleTo(m.face, Math.atan2(-p.v[0], -p.v[1])) : 0, turn: dt > 0 ? angleTo(old, m.face) / dt : 0, aim: p.a ? 1 : 0, kick: p.k })
+    r.sync(dt, m.dead ? STILL : { speed: sp, dir: sp > 0.3 ? angleTo(m.face, Math.atan2(-p.v[0], -p.v[1])) : 0, turn: dt > 0 ? angleTo(old, m.face) / dt : 0, aim: p.a ? 1 : 0, tuck })
   }
   const down = player.dead ? undefined : mates.find((m) => m.dead && Math.hypot(m.pos.x - player.pos.x, m.pos.z - player.pos.z) < 2.2)
   helping = !!down
@@ -1400,7 +1582,7 @@ function updateMates(dt: number) {
     $('prompt').textContent = '친구가 일으켜 줄 때까지 기다려라'
   } else if (down) {
     $('prompt').style.display = 'block'
-    $('prompt').textContent = helpT > 0 ? `일으키는 중 ${Math.min(99, Math.floor((helpT / 2.2) * 100))}%` : `${input.device === 'pad' ? '십자키 위' : 'E'} 누르고 있으면 일으킨다`
+    $('prompt').textContent = helpT > 0 ? `일으키는 중 ${Math.min(99, Math.floor((helpT / 2.2) * 100))}%` : `${input.device === 'pad' ? 'LB' : 'E'} 누르고 있으면 일으킨다`
     if (helpT >= 2.2) {
       helpT = 0
       const m = { t: 'revive', to: down.slot }
@@ -1420,7 +1602,7 @@ function updateMateHud() {
 const r2 = (n: number) => Math.round(n * 100) / 100
 const myPose = (): Pose => ({
   p: [r2(player.pos.x), r2(player.pos.z)], f: r2(player.face), y: r2(player.yaw), q: r2(player.pitch), v: [r2(player.vel.x), r2(player.vel.z)],
-  w: player.weapon, a: motion.aim > 0, k: r2(motion.kick), h: Math.ceil(run.hp), m: run.maxHp, d: player.dead, s: player.skillT > 0, r: ready,
+  w: player.weapon, a: motion.aim > 0, o: player.rollT > 0, h: Math.ceil(run.hp), m: run.maxHp, d: player.dead, s: player.skillT > 0, r: ready,
 })
 const KEYS = Object.keys(ENEMIES)
 
@@ -1702,7 +1884,7 @@ if (/^#[A-Z0-9]{5}$/i.test(location.hash)) {
 const tmp = V()
 const tmp2 = V()
 
-function hurtEnemy(e: Enemy, dmg: number, dir: THREE.Vector3, knock: number, kind: '' | 'head' | 'kick' | 'auto', at: THREE.Vector3) {
+function hurtEnemy(e: Enemy, dmg: number, dir: THREE.Vector3, knock: number, kind: '' | 'head' | 'auto', at: THREE.Vector3) {
   if (e.dead) return
   const crit = Math.random() < run.mods.crit
   if (crit) dmg *= 2
@@ -1712,7 +1894,7 @@ function hurtEnemy(e: Enemy, dmg: number, dir: THREE.Vector3, knock: number, kin
     run.hp = Math.min(run.maxHp, run.hp + Math.min(dmg, Math.max(0, e.hp)) * 0.03)
   }
   e.flash = 1
-  const big = kind === 'head' || kind === 'kick'
+  const big = kind === 'head'
   // 맞은 순간 움찔하며 걸음이 끊긴다. 덩치가 크면 덜 밀린다.
   e.flinch = 0.2 / e.type.scale
   e.twist = (Math.random() < 0.5 ? -1 : 1) * (0.35 + Math.random() * 0.3)
@@ -1720,7 +1902,7 @@ function hurtEnemy(e: Enemy, dmg: number, dir: THREE.Vector3, knock: number, kin
   fx.burst(at, big ? 12 : 5, BLOOD, 2.6, 0.08, 0.55, 11, tmp2.copy(dir).multiplyScalar(-0.35))
   fx.burst(at, big ? 16 : 6, BLOOD, big ? 6 : 4.5, 0.1, 0.7, 12, tmp2.copy(dir).multiplyScalar(0.9))
   fx.burst(at, 3, furColor(e.type.species), 3, 0.08, 0.8, 7)
-  fx.number(at, String(Math.round(dmg)), crit ? 'kick' : kind)
+  fx.number(at, String(Math.round(dmg)), crit ? 'crit' : kind)
   strike(e, { d: dmg, x: dir.x, z: dir.z, k: knock, kind, f: run.mods.frost })
 }
 
@@ -1775,14 +1957,13 @@ function killEnemy(e: Enemy, dir: THREE.Vector3, kind: string, by = net.slot) {
   if (net.role === 'host') send({ t: 'kill', id: e.id, key: e.type.key, at: [e.pos.x, e.pos.z], d: [dir.x, dir.z], kind, by })
   const mine = by === net.slot
   e.dead = 0.001
-  const big = kind === 'head' || kind === 'kick'
+  const big = kind === 'head'
   if (!winning()) {
     dropGem(e.pos, e.type.xp)
     if (e.type.cash) dropGem(e.pos, e.type.cash * pace * (event ? SURPRISE.cash : 1), true)
   }
   e.spin = (Math.random() < 0.5 ? -1 : 1) * (5 + Math.random() * 6)
-  const f = kind === 'kick' ? 13 : 6
-  e.vel.set(dir.x * f, kind === 'kick' ? 6.5 : 4.2, dir.z * f)
+  e.vel.set(dir.x * 6, 4.2, dir.z * 6)
   if (mine) {
     kills++
     combo++
@@ -1849,7 +2030,14 @@ function popGas(g: (typeof gas)[number], ghost = false) {
 }
 
 function hurtPlayer(d: number) {
-  if (player.kickT > 0 || player.hurtT > 0 || player.safeT > 0 || using(KNIGHT) || player.dead || rest || winning()) return // 발차기 중이거나 방금 맞았으면 무적이다.
+  if (player.hurtT > 0 || player.safeT > 0 || using(KNIGHT) || player.dead || rest || winning()) return // 방금 맞았으면 무적이다.
+  if (player.rollT > 0) {
+    // 구르는 동안에도 무적이다. 한 번 구를 때 한 번만 센다.
+    if (player.dodged) return
+    player.dodged = true
+    fx.number(V(player.pos.x, 2, player.pos.z), '회피', 'good')
+    return questHit('dodge')
+  }
   run.hp -= d * run.mods.armor
   player.hurtT = 0.35
   fx.shake(0.45)
@@ -2083,34 +2271,6 @@ function startReload() {
   sfx.reloadOut()
 }
 
-const kickRange = () => 2.4 * Math.sqrt(run.mods.kick)
-const kickable = () =>
-  enemies.find((e) => !e.dead && e.stagger > 0 && Math.hypot(e.pos.x - player.pos.x, e.pos.z - player.pos.z) < kickRange() + e.type.scale * 0.2)
-
-function doKick() {
-  sfx.whoosh()
-  const fw = V(-Math.sin(player.face), 0, -Math.cos(player.face))
-  let hit = false
-  let strong = false
-  for (const e of enemies) {
-    if (e.dead) continue
-    const d = V(e.pos.x - player.pos.x, 0, e.pos.z - player.pos.z)
-    const len = d.length()
-    d.normalize()
-    if (len > kickRange() + e.type.scale * 0.2 || (len > 0.9 && d.dot(fw) < 0.1)) continue
-    const s = e.stagger > 0
-    strong ||= s
-    hit = true
-    hurtEnemy(e, (s ? 120 : 24) * run.mods.kick, d, s ? 13 : 7, 'kick', V(e.pos.x, 1.2 * e.type.scale, e.pos.z))
-  }
-  if (!hit) return
-  sfx.kick()
-  fx.shake(strong ? 0.75 : 0.4)
-  fx.hitstop(strong ? 0.13 : 0.06)
-  fx.ring(player.pos, kickRange(), 0xfff0c0)
-  rumble(1, 0.8, 200)
-}
-
 // ---------- 자동 공격 능력 ----------
 
 const orbitGeo = weld([
@@ -2311,6 +2471,15 @@ function updateGems(dt: number) {
 
 // ---------- 갱신 ----------
 
+/** 발밑이 아니라 몸 한가운데를 축으로 앞으로 한 바퀴 돈다. 다리를 접은 정도를 돌려준다. */
+function rollBody(body: THREE.Object3D, rollT: number) {
+  const rolled = rollT > 0 ? 1 - rollT / ROLL.time : 0
+  const tuck = Math.min(1, Math.sin(rolled * Math.PI) * 1.6)
+  const spin = rolled * rolled * (3 - 2 * rolled) * Math.PI * 2
+  body.rotation.x = -spin
+  body.position.set(0, lerp(0.85, 0.5, tuck) - 0.85 * Math.cos(spin), 0.85 * Math.sin(spin))
+  return tuck
+}
 function updatePlayer(dt: number, real: number) {
   const p = player
   if (p.dead) {
@@ -2334,32 +2503,40 @@ function updatePlayer(dt: number, real: number) {
     p.turnLeft -= s
   }
 
-  // 발차기
-  const target = kickable()
-  if (input.kick && p.kickT <= 0) {
-    p.kickT = 0.5
-    p.kicked = false
-    p.reload = 0
-    if (target) p.face = Math.atan2(p.pos.x - target.pos.x, p.pos.z - target.pos.z)
-    else p.face = p.yaw
-  }
-  if (p.kickT > 0) {
-    p.kickT -= dt
-    if (!p.kicked && p.kickT < 0.32) {
-      p.kicked = true
-      doKick()
-    }
+  const mv = V(input.moveX, 0, -input.moveY)
+  if (mv.length() > 1) mv.normalize()
+  mv.applyAxisAngle(V(0, 1, 0), p.yaw)
+
+  // 구르기. 움직이던 쪽으로, 서 있었으면 몸이 보는 쪽으로 구른다.
+  p.rollT = Math.max(0, p.rollT - dt)
+  p.rollCd -= dt
+  if (input.roll && p.rollT <= 0 && p.rollCd <= 0) {
+    p.rollT = ROLL.time
+    p.rollCd = ROLL.time + ROLL.cool / run.mods.roll ** 3
+    p.dodged = false
+    if (mv.length() > 0.2) p.rollDir.copy(mv).normalize()
+    else p.rollDir.set(-Math.sin(p.face), 0, -Math.cos(p.face))
+    p.face = Math.atan2(-p.rollDir.x, -p.rollDir.z)
+    sfx.whoosh()
+    fx.burst(V(p.pos.x, 0.15, p.pos.z), 8, 0x8a8490, 2.4, 0.14, 0.5, 2)
+    rumble(0.2, 0.4, 90)
   }
 
   // 무기
   p.throwT -= dt
-  const busy = p.kickT > 0
+  const busy = p.rollT > 0
   if (input.grenade && !busy && p.throwT <= 0) {
     if (run.grenades > 0) throwGrenade()
     else sfx.empty()
   }
   let nw = input.weapon >= 0 ? input.weapon : p.weapon
-  if (input.cycle) do nw = (nw + input.cycle + WEAPONS.length) % WEAPONS.length
+  if (input.dpad >= 0) {
+    const own = DPAD[input.dpad].filter((k) => run.owned[k])
+    if (own.length) nw = own[(own.indexOf(p.weapon) + 1) % own.length]
+    else sfx.empty()
+  }
+  const cycle = input.device === 'pad' ? Math.max(0, input.cycle) : input.cycle // 패드의 LB는 고유 기술이다.
+  if (cycle) do nw = (nw + cycle + WEAPONS.length) % WEAPONS.length
     while (!run.owned[nw])
   if (nw !== p.weapon && run.owned[nw]) {
     p.weapon = nw
@@ -2402,13 +2579,15 @@ function updatePlayer(dt: number, real: number) {
   p.safeT -= dt
 
   // 이동
-  const mv = V(input.moveX, 0, -input.moveY)
-  if (mv.length() > 1) mv.normalize()
-  mv.applyAxisAngle(V(0, 1, 0), p.yaw)
   const sprint = input.sprint && !aiming && mv.length() > 0.3
-  const speed = (busy ? 0.6 : aiming ? 1.9 : sprint ? 5.6 : 3.4) * run.mods.speed * (using(SUNNY) ? 1.5 : 1)
-  p.vel.x = damp(p.vel.x, mv.x * speed, 12, dt)
-  p.vel.z = damp(p.vel.z, mv.z * speed, 12, dt)
+  const speed = (aiming ? 1.9 : sprint ? 5.6 : 3.4) * run.mods.speed * (using(SUNNY) ? 1.5 : 1)
+  if (busy) {
+    // 끝으로 갈수록 느려진다.
+    p.vel.copy(p.rollDir).multiplyScalar(ROLL.speed * run.mods.roll * (0.55 + 0.45 * (p.rollT / ROLL.time)) * Math.sqrt(run.mods.speed))
+  } else {
+    p.vel.x = damp(p.vel.x, mv.x * speed, 12, dt)
+    p.vel.z = damp(p.vel.z, mv.z * speed, 12, dt)
+  }
   p.pos.x += p.vel.x * dt
   p.pos.z += p.vel.z * dt
   pushOut(p.pos, 0.35, false)
@@ -2423,15 +2602,14 @@ function updatePlayer(dt: number, real: number) {
   p.step += sp * dt * 2.5
   rig.root.position.copy(p.pos)
   rig.root.rotation.y = p.face
-  const kick = busy ? Math.sin(Math.min(1, (1 - p.kickT / 0.5) * 1.5) * Math.PI) : 0
+  const tuck = rollBody(rig.body, p.rollT)
   motion = {
     speed: sp,
     dir: sp > 0.3 ? angleTo(p.face, Math.atan2(-p.vel.x, -p.vel.z)) : 0,
     turn: dt > 0 ? angleTo(oldFace, p.face) / dt : 0,
     aim: aiming ? 1 : 0,
-    kick,
+    tuck,
   }
-  rig.body.position.y = kick * 0.12
 
   // 상체. 목표 자세를 정하고 부드럽게 따라가게 한다. 다리와 허리는 rig.sync가 움직인다.
   const rel = p.reload > 0 ? Math.sin((1 - p.reload / p.reloadMax) * Math.PI) : 0
@@ -2445,15 +2623,15 @@ function updatePlayer(dt: number, real: number) {
     bow = lerp(0.25, -0.25, t)
   }
   if (busy) {
-    armL[0] = -kick * 0.8
-    armL[1] = -kick
-    bow = kick * 0.35
+    armL[0] = 1.3
+    armL[1] = 0.3
+    bow = -tuck * 0.9
   }
   const ease = (g: THREE.Object3D, x: number, y: number, z: number, k: number) => g.rotation.set(damp(g.rotation.x, x, k, dt), damp(g.rotation.y, y, k, dt), damp(g.rotation.z, z, k, dt))
   const quick = aiming || busy || p.throwT > 0 ? 26 : 12
   ease(rig.torso, bow, 0, 0, 18)
   ease(rig.head, aiming ? p.pitch * 0.6 : 0, aiming ? 0 : clamp(angleTo(p.face, p.yaw), -0.8, 0.8), 0, 14)
-  ease(rig.armR, lift, 0, -0.12, quick)
+  ease(rig.armR, busy ? 1.3 : lift, 0, -0.12, quick)
   ease(rig.armL, armL[0], 0, armL[1], quick)
   rig.tail.rotation.set(Math.sin(clock * 3) * 0.12 + sp * 0.04, Math.sin(clock * 2.1 + p.step * 0.5) * (0.25 + sp * 0.05), 0)
   guns.forEach((g, i) => {
@@ -2463,10 +2641,8 @@ function updatePlayer(dt: number, real: number) {
   rig.mat.emissive.setRGB(Math.max(0, p.hurtT) * 1.6, 0, 0)
   if (p.skillT > 0) rig.mat.emissive.add(new THREE.Color([0x5566aa, 0x665510, 0, 0x803008, 0x700818][charSel]).multiplyScalar(0.6 + Math.sin(clock * 12) * 0.3))
 
-  if (rest || p.dead) return // 상점이 열려 있는 동안에는 updateRest가 안내를 띄운다.
-  const pr = $('prompt')
-  pr.style.display = target && !busy ? 'block' : 'none'
-  if (target) pr.textContent = input.device === 'pad' ? 'A 발차기' : 'F 발차기'
+  if (rest) return // 상점이 열려 있는 동안에는 updateRest가 안내를 띄운다.
+  $('prompt').style.display = 'none'
 }
 
 // 두목의 기술이 닿을 곳을 바닥에 미리 보여 준다.
@@ -2738,7 +2914,7 @@ function updateEnemies(dt: number) {
     }
     // 플레이어 몸을 통과하지 못한다.
     const body = 0.35 + 0.42 * s
-    if (dp < body && dp > 1e-4 && who) {
+    if (dp < body && dp > 1e-4 && who && !who.rolling()) { // 구를 때는 좀비 사이를 빠져나간다.
       e.pos.x -= (dxp / dp) * (body - dp)
       e.pos.z -= (dzp / dp) * (body - dp)
     }
@@ -2801,9 +2977,11 @@ function updateItems(dt: number) {
         fx.number(at, '수류탄 +1', 'good')
       } else if (p.kind === 5) {
         run.mods.reload *= 1.1
+        run.picks.push('장전 속도 아이템')
         fx.number(at, '장전 속도 +10%', 'good')
       } else if (p.kind === 6) {
         run.mods.mag *= 1.1
+        run.picks.push('탄창 크기 아이템')
         fx.number(at, '탄창 크기 +10%', 'good')
       } else {
         run.hp = Math.min(run.maxHp, run.hp + 25)
@@ -2864,6 +3042,9 @@ function updateDirector(dt: number) {
 
 const camPos = V()
 function updateCamera(real: number) {
+  // 물건을 고르는 동안에는 오른쪽 메뉴판에 가리지 않게 주인을 왼쪽으로 옮긴다.
+  if (state === 'talk' && innerWidth > 900 && $('talk').classList.contains('shop')) camera.setViewOffset(innerWidth, innerHeight, innerWidth * 0.3, 0, innerWidth, innerHeight)
+  else if (camera.view?.enabled) camera.clearViewOffset()
   if (state === 'title' || state === 'select' || state === 'lobby') {
     camera.position.set(0.7 + Math.sin(clock * 0.3) * 0.25, 1.35, 6.7)
     camera.lookAt(-0.95, 1.25, 3)
@@ -2894,7 +3075,7 @@ function updateCamera(real: number) {
     camPos.y = Math.min(camPos.y, ROOM.h - 0.3)
   }
   camera.position.copy(camPos)
-  const s = fx.trauma ** 2
+  const s = fx.trauma ** 2 * fx.shakeScale
   const n = (k: number) => Math.sin(clock * 61 * k + k * 9) * Math.cos(clock * 37 * k)
   camera.quaternion.setFromEuler(e.set(aimPitch + n(1) * s * 0.055, p.yaw + n(1.3) * s * 0.055, n(0.8) * s * 0.07))
   const sprint = Math.hypot(p.vel.x, p.vel.z) > 4.6 ? 6 : 0
@@ -2947,7 +3128,39 @@ function drawMap() {
 }
 
 $('weps').append(...WEAPONS.map((w, i) => Object.assign(document.createElement('span'), { textContent: `${i + 1} ${w.name}` })))
+$('dpad').append(...DPAD.map((list, d) => {
+  const slot = el('div')
+  slot.style.gridArea = 'urdl'[d]
+  slot.innerHTML = `<svg viewBox="0 0 10 10" style="transform:rotate(${d * 90}deg)"><path d="M5 1l4 7H1z"/></svg>`
+  const names = el('p')
+  names.append(...list.map(() => el('span')))
+  slot.append(names)
+  return slot
+}))
+/** 십자키 모양의 무기 칸. 게임패드를 쓸 때만 보인다. */
+function updateDpad() {
+  DPAD.forEach((list, d) => {
+    const slot = $('dpad').children[d]
+    slot.classList.toggle('on', list.includes(player.weapon))
+    slot.classList.toggle('none', !list.some((k) => run.owned[k]))
+    list.forEach((k, n) => {
+      const name = slot.querySelectorAll('span')[n]
+      name.style.display = run.owned[k] ? '' : 'none'
+      name.textContent = run.guns[k].name
+      name.classList.toggle('on', k === player.weapon)
+    })
+  })
+}
+let chipKey = ''
 function updateHud(real: number) {
+  const key = `${run.picks}|${run.evolved}|${run.mods.revive}`
+  if (key !== chipKey) {
+    chipKey = key
+    $('chips').replaceChildren(...chipsOf())
+  }
+  $('dpad').hidden = input.device !== 'pad'
+  $('weps').style.display = input.device === 'pad' ? 'none' : ''
+  if (input.device === 'pad') updateDpad()
   updateBossHud()
   updateRoute()
   updateMateHud()
@@ -2975,7 +3188,7 @@ function updateHud(real: number) {
   $('xpb').style.width = `${clamp(xp / xpNeed(level), 0, 1) * 100}%`
   $('ammo').innerHTML = `${p.mag[i]} <small>/ ${i ? run.reserve[i] : '∞'}</small>`
   const pad = input.device === 'pad'
-  $('skill').textContent = `${SKILLS[charSel].name} ${p.skillT > 0 ? '사용 중' : p.skillCd > 0 ? Math.ceil(p.skillCd) : pad ? '십자키 위' : 'E'}`
+  $('skill').textContent = `${SKILLS[charSel].name} ${p.skillT > 0 ? '사용 중' : p.skillCd > 0 ? Math.ceil(p.skillCd) : pad ? 'LB' : 'E'}`
   $('skill').className = p.skillT > 0 ? 'on' : p.skillCd > 0 ? 'wait' : ''
   $('nade').textContent = `수류탄 ${run.grenades}`
   $('ammo').classList.toggle('low', p.mag[i] <= magSize(i) * 0.25)
@@ -3005,7 +3218,16 @@ function tick(real: number) {
   if (input.res || bumper < 0) setLook(retro.res + 1, retro.filter)
   if (input.filter || bumper > 0) setLook(retro.res, retro.filter + 1)
   if (state === 'play' && (input.res || input.filter)) message(input.res ? `해상도 ${RES[retro.res].name}` : `필터 ${FILTERS[retro.filter]}`)
-  if (state !== 'play') input.kick = false // 메뉴의 A 버튼이 발차기로 이어지지 않게 한다.
+  if (input.power && (state === 'pause' || input.device === 'kbm')) {
+    setPower((power + 1) % POWERS.length)
+    if (state === 'play') message(powerText())
+  }
+  // 패드의 Y는 게임 중에는 수류탄, 일시정지에서는 끝내기라서 시작 화면에서만 쓴다.
+  if (input.shake && (state === 'title' || input.device === 'kbm')) {
+    nextShake()
+    if (state === 'play') message(`화면 흔들림 ${shakeNow() ? `${SHAKES[shakeNow()]}%` : '끔'}`)
+  }
+  if (state !== 'play') input.roll = false // 메뉴의 A 버튼이 구르기로 이어지지 않게 한다.
   if (state === 'lobby') updateLobby()
   else if (state === 'title' || state === 'over') {
     const n = net.role === 'guest' ? pace : input.weapon >= 0 && input.weapon < 3 ? input.weapon + 1 : clamp(pace + input.nav, 1, 3)
@@ -3034,6 +3256,8 @@ function tick(real: number) {
     if (input.confirm) itemSel < CHARS.length ? confirmChar() : buyPerk(itemSel - CHARS.length)
     else if (input.pause) setState('title')
   } else if (state === 'pause') {
+    if (input.nav) setShake(clamp(shakeNow() + input.nav, 0, SHAKES.length - 1))
+    if (input.navY) $('build').scrollBy(0, input.navY * 90)
     if (input.confirm || input.pause) setState('play')
     else if (input.grenade) quitRun()
   } else if (state === 'cards') {
@@ -3050,8 +3274,10 @@ function tick(real: number) {
   const busy = online() && (state === 'pause' || state === 'cards' || state === 'talk')
   if (busy) {
     blankInput()
-    if (state === 'cards') player.safeT = Math.max(player.safeT, 0.6)
+    // 고르는 동안 지켜 주되, 카드를 열어 둔 채 버티지는 못하게 한다.
+    if (state === 'cards' && (cardT += real) < 8) player.safeT = Math.max(player.safeT, 0.6)
   }
+  if (state !== 'cards') cardT = 0
   const playing = state === 'play' || busy
   if (playing || (state !== 'pause' && state !== 'cards')) {
     const scale = fx.timeScale(real)
@@ -3059,7 +3285,7 @@ function tick(real: number) {
     clock += dt
     if (playing) {
       refreshLive()
-      if (inShop) input.fire = input.firePressed = input.aim = input.kick = input.grenade = false
+      if (inShop) input.fire = input.firePressed = input.aim = input.roll = input.grenade = false
       updatePlayer(dt, real)
       if (online()) updateMates(dt)
       if (!inShop || net.role === 'host') {
@@ -3103,6 +3329,7 @@ function tick(real: number) {
     fx.update(dt, real, camera)
     if (playing) updateHud(real)
   }
+  updateTriggers()
   updateLamps(player.pos, real, 1 - dark)
   cartLight.intensity = (1 - dark * 0.8) * 45 + Math.sin(clock * 13) * 2
   cartLight.position.x = inShop ? ROOM.x : 0
@@ -3136,7 +3363,7 @@ if (import.meta.env.DEV)
         pickups.push({ mesh, pos: player.pos.clone().add(V(1.2, 0, -1.6)), kind, life: 25 })
       },
       openCards, get cards() { return cardPicks.map((c) => c.name) }, set level(v: number) { level = v },
-      hurtPlayer, startRest, save, evolve, net, hurtActor, openMulti, get mates() { return mates }, get kills() { return kills }, get inRunState() { return { ready, elapsed, wave, rest, won } }, get event() { return event }, set eventT(v: number) { eventT = v }, get bossOrder() { return bossOrder }, set wave(v: number) { wave = v }, get rest() { return rest }, get inShop() { return inShop }, get npcs() { return npcs }, get wave() { return wave },
+      hurtPlayer, startRest, enterShop, openTalk, goodsMenu, setState, input, save, evolve, net, hurtActor, openMulti, get mates() { return mates }, get kills() { return kills }, get inRunState() { return { ready, elapsed, wave, rest, won } }, get event() { return event }, set eventT(v: number) { eventT = v }, get bossOrder() { return bossOrder }, set wave(v: number) { wave = v }, get rest() { return rest }, get inShop() { return inShop }, get npcs() { return npcs }, get wave() { return wave },
       get flames() { return flames }, get nades() { return nades },
       get run() { return run },
       get enemies() { return enemies },

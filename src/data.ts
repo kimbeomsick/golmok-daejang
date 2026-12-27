@@ -33,6 +33,7 @@ export const WEAPONS: Weapon[] = [
 export const TORCH = { range: 5.4, angle: 0.4 }
 export const ROCKET = { radius: 3.4, speed: 21 }
 
+export const ROLL = { time: 0.5, speed: 8.5, cool: 0.45 }
 export const GRENADE = { start: 3, max: 5, fuse: 1.25, radius: 4.8, dmg: 280 }
 
 export interface EnemyType {
@@ -83,7 +84,7 @@ export interface Mods {
   mag: number
   reload: number
   head: number
-  kick: number
+  roll: number // 구르는 거리와 다시 구를 수 있는 빠르기
   speed: number
   loot: number
   leech: number
@@ -98,7 +99,7 @@ export interface Mods {
 }
 
 export const newMods = (): Mods => ({
-  dmg: WEAPONS.map(() => 1), rate: 1, mag: 1, reload: 1, head: 2.2, kick: 1, speed: 1, loot: 1, leech: 0, boom: 0, magnet: 1,
+  dmg: WEAPONS.map(() => 1), rate: 1, mag: 1, reload: 1, head: 2.2, roll: 1, speed: 1, loot: 1, leech: 0, boom: 0, magnet: 1,
   regen: 0, armor: 1, crit: 0, frost: 0, xp: 1, revive: 0,
 })
 
@@ -122,7 +123,7 @@ export interface RunState {
   /** 상점에서 산 강화 카드 수 */
   bought: number
   /** 갑옷 기사의 의뢰 */
-  quest: { kind: 'head' | 'kick' | 'combo'; need: number; have: number } | null
+  quest: { kind: 'head' | 'dodge' | 'combo'; need: number; have: number } | null
   reserve: number[]
   grenades: number
 }
@@ -144,7 +145,7 @@ export const UPGRADES: Upgrade[] = [
   { icon: '탄창', name: '대용량 탄창', desc: '탄창 크기 +35%', apply: (s) => (s.mods.mag *= 1.35) },
   { icon: '장전', name: '손은 눈보다 빠르다', desc: '장전 속도 +35%', apply: (s) => (s.mods.reload *= 1.35) },
   { icon: '머리', name: '매의 눈', desc: '헤드샷 피해 +35%', apply: (s) => (s.mods.head *= 1.35) },
-  { icon: '발차기', name: '태권도 검은띠', desc: '발차기 피해 +60%, 범위 증가', apply: (s) => (s.mods.kick *= 1.6) },
+  { icon: '회피', name: '낙법 유단자', desc: '구르는 거리 +12%, 다시 구르기까지 걸리는 시간 -30%', apply: (s) => (s.mods.roll *= 1.12) },
   { icon: '이속', name: '삼선 슬리퍼', desc: '이동 속도 +12%', apply: (s) => (s.mods.speed *= 1.12) },
   { icon: '보급', name: '골목 인심', desc: '아이템이 나올 확률 +30%', apply: (s) => (s.mods.loot *= 1.3) },
   { icon: '흡수', name: '어묵 국물', desc: '적을 처치하면 체력 +0.5', apply: (s) => (s.mods.leech += 0.5) },
@@ -167,9 +168,42 @@ export const UPGRADES: Upgrade[] = [
   { icon: '폭죽', name: '불꽃 축제', desc: '폭죽 발사기 피해 +35%', when: (s) => s.owned[5], apply: (s) => (s.mods.dmg[5] *= 1.35) },
 ]
 
+/** 카드가 아니어도 판이 끝날 때까지 남는 것. 카드처럼 이름을 picks에 넣는다. */
+export const EXTRAS = [
+  { icon: '체력', name: '든든한 갑옷 안감', desc: '최대 체력 +25' },
+  { icon: '저주', name: '저주 거래', desc: '모든 총 피해 +30%, 최대 체력 -20' },
+  { icon: '매운맛', name: '불지옥 떡볶이', desc: '이동 속도 +10%' },
+  { icon: '장전', name: '장전 속도 아이템', desc: '장전 속도 +10%' },
+  { icon: '탄창', name: '탄창 크기 아이템', desc: '탄창 크기 +10%' },
+]
+export const levelOf = (s: RunState, name: string) => s.picks.filter((n) => n === name).length
+/** 여러 번 골라도 쌓이지 않아서 레벨을 매기지 않는 카드 */
+const FLAT = ['탄약', '부활', '진화']
+/** 이 카드를 고르면 몇 레벨이 되는지. 레벨이 없는 카드는 빈 글자다. */
+export function nextLevel(s: RunState, u: { icon: string; name: string }) {
+  const n = levelOf(s, u.name)
+  return FLAT.includes(u.icon) ? '' : n ? `Lv ${n} → Lv ${n + 1}` : 'Lv 1'
+}
+
+export interface Owned { icon: string; name: string; desc: string; lv: string; auto: boolean }
+/** 이번 판에 얻은 것 전부. 저절로 공격하는 능력과 무기 진화(auto)가 앞에 온다. */
+export function ownedList(s: RunState): Owned[] {
+  const evos = EVOS.flatMap((e, i) => (s.evolved[i] ? [{ icon: '진화', name: e.name, desc: e.desc, lv: '', auto: true }] : []))
+  const cards = [...UPGRADES, ...EXTRAS].flatMap((u) => {
+    const n = levelOf(s, u.name)
+    if (!n || u.icon === '탄약') return []
+    const lv = u.icon === '부활' ? (s.mods.revive ? '' : '사용함') : `Lv ${n}`
+    return [{ icon: u.icon, name: u.name, desc: u.desc, lv, auto: ['꼬치', '번개', '국물', '불길'].includes(u.icon) }]
+  })
+  return [...evos, ...cards].sort((a, b) => +b.auto - +a.auto)
+}
+
+/** 게임패드 십자키의 위, 오른쪽, 아래, 왼쪽에 놓인 무기. 두 개면 한 번 더 눌러 바꾼다. */
+export const DPAD = [[0], [1, 3], [2, 5], [4]]
+
 export const QUESTS = [
   { kind: 'head', name: '헤드샷 처치', need: 12, ask: '헤드샷으로 좀비 열두 마리를 잡아' },
-  { kind: 'kick', name: '발차기 처치', need: 5, ask: '발차기로 좀비 다섯 마리를 끝내' },
+  { kind: 'dodge', name: '구르기로 피하기', need: 5, ask: '좀비의 공격을 구르기로 다섯 번 피해' },
   { kind: 'combo', name: '콤보', need: 25, ask: '25 콤보를 이어' },
 ] as const
 
@@ -177,7 +211,7 @@ export const QUESTS = [
 export const EVOS: { need: string; name: string; desc: string; stats: Partial<Weapon> }[] = [
   { need: '빨리빨리', name: '쌍발 권총', desc: '한 번에 두 발씩, 누르고 있으면 계속 나간다', stats: { pellets: 2, auto: true, spread: 0.012, mag: 20 } },
   { need: '대용량 탄창', name: '골목 기관총', desc: '총알이 좀비를 뚫고, 피해와 탄창이 커진다', stats: { pierce: true, dmg: 25, mag: 60 } },
-  { need: '태권도 검은띠', name: '왕대포 샷건', desc: '산탄이 열네 발로 늘고 멀리 밀쳐 낸다', stats: { pellets: 14, knock: 6, mag: 8 } },
+  { need: '낙법 유단자', name: '왕대포 샷건', desc: '산탄이 열네 발로 늘고 멀리 밀쳐 낸다', stats: { pellets: 14, knock: 6, mag: 8 } },
   { need: '매의 눈', name: '번개 사냥총', desc: '맞은 좀비 둘레로 번개가 튄다', stats: { chain: true, rate: 1.6 } },
   { need: '쥐불놀이', name: '용 숨결 토치', desc: '불길이 훨씬 멀리 닿고 뜨거워진다', stats: { range: 8.5, dmg: 21 } },
   { need: '가스 조심', name: '불꽃놀이 세트', desc: '폭죽이 세 발씩 부채꼴로 나간다', stats: { volley: 3, mag: 6 } },

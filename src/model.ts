@@ -14,8 +14,8 @@ export interface Motion {
   turn: number
   /** 0에서 1. 조준할 때는 상체 흔들림을 줄인다. */
   aim: number
-  /** 발차기로 다리를 뻗은 정도 */
-  kick: number
+  /** 구르느라 다리를 몸쪽으로 접은 정도 */
+  tuck: number
 }
 export interface Hero extends Rig {
   /** 어깨에서 총을 쥔 손까지의 길이 */
@@ -278,11 +278,11 @@ export function bindHero(model: THREE.Object3D, def: Bones, mat: THREE.MeshToonM
         pose(fore, q)
       }
       yaw.setFromAxisAngle(Y, way)
-      const k = m.kick
+      const k = m.tuck
       legs.forEach((leg, i) => leg.forEach((j, n) => {
         read(3 + i * 3 + n, q).premultiply(yaw)
-        // 발차기: 무릎부터 들어 올린 뒤 정강이를 뻗는다.
-        if (i === 1 && k > 0) q.slerp(q2.setFromAxisAngle(X, n === 0 ? 1.7 * Math.sqrt(k) : 1.7 * Math.sqrt(k) - 1.6 * (1 - k)), Math.min(1, k * 4))
+        // 구르기: 무릎을 가슴으로 당기고 정강이를 뒤로 접는다.
+        if (k > 0) q.slerp(q2.setFromAxisAngle(X, n === 0 ? 1.9 : -0.3), k)
         pose(j, q)
       }))
     },

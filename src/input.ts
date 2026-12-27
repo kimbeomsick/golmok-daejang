@@ -1,4 +1,6 @@
 // 키보드, 마우스, 게임패드 입력을 매 프레임 하나의 상태로 합친다.
+import { triggersOn } from './dualsense'
+
 export const input = {
   device: 'kbm' as 'kbm' | 'pad',
   moveX: 0,
@@ -11,13 +13,14 @@ export const input = {
   // 아래 값은 누른 순간에만 true다.
   firePressed: false,
   reload: false,
-  kick: false,
+  roll: false, // 구르기
   grenade: false,
   turn: false,
   pause: false,
   confirm: false,
   nav: 0,
   weapon: -1,
+  dpad: -1, // 십자키 위, 오른쪽, 아래, 왼쪽이 0–3
   cycle: 0,
   navY: 0, // 메뉴에서 아래가 +
   use: false, // 말 걸기, 들어가기
@@ -28,6 +31,8 @@ export const input = {
   back: false,
   res: false, // 해상도 바꾸기
   filter: false, // 화면 필터 바꾸기
+  shake: false, // 화면 흔들림 바꾸기
+  power: false, // 적응형 트리거 세기 바꾸기
 }
 
 const keys = new Set<string>()
@@ -39,6 +44,9 @@ let mdx = 0
 let mdy = 0
 let wheel = 0
 let prevPad: boolean[] = []
+let padIndex = -1
+let padSprint = false // L3를 누를 때마다 켜지고 꺼진다.
+let stickIdle = 0
 
 addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement && e.code !== 'Escape') return // 방 코드를 적는 중이다.
@@ -85,7 +93,7 @@ export function pollInput(dt: number) {
   input.firePressed = mousePressed
   input.sprint = keys.has('ShiftLeft')
   input.reload = pressed.has('KeyR')
-  input.kick = pressed.has('KeyF')
+  input.roll = pressed.has('Space') || pressed.has('KeyF')
   input.grenade = pressed.has('KeyG') || middlePressed
   input.turn = pressed.has('KeyQ')
   input.pause = pressed.has('KeyP') || pressed.has('Escape')
@@ -102,12 +110,28 @@ export function pollInput(dt: number) {
   input.back = pressed.has('Escape')
   input.res = pressed.has('KeyV')
   input.filter = pressed.has('KeyB')
+  input.shake = pressed.has('KeyC')
+  input.power = pressed.has('KeyT')
+  input.dpad = -1
 
-  const pad = navigator.getGamepads().find((p) => p?.connected && p.mapping === 'standard')
+  // 패드가 여러 대면 지금 만지고 있는 패드를 쓴다. 쓰던 패드를 놓기 전에는 바꾸지 않는다.
+  const pads = navigator.getGamepads().filter((p) => p?.connected && p.mapping === 'standard')
+  const busy = (p: Gamepad | null | undefined) => !!p && (p.buttons.some((b) => b.value > 0.35) || p.axes.some(dead))
+  const held = pads.find((p) => p?.index === padIndex)
+  const pad = busy(held) ? held : (pads.find(busy) ?? held ?? pads[0])
+  if (pad && pad.index !== padIndex) {
+    padIndex = pad.index
+    prevPad = []
+    padSprint = false
+  }
   if (pad) {
-    const now = pad.buttons.map((b) => b.value > 0.35)
+    const now = pad.buttons.map((b, i) => b.value > (i === 7 && triggersOn() ? 0.45 : 0.35)) // 적응형 트리거는 딸깍 걸리는 지점에서 쏜다.
     const hit = (i: number) => now[i] && !prevPad[i]
     const [lx, ly, rx, ry] = pad.axes.map(dead)
+    // 스틱을 놓고 멈추면 달리기가 풀린다. 방향을 휙 바꿀 때 풀리지 않게 잠깐 기다린다.
+    stickIdle = lx || ly ? 0 : stickIdle + dt
+    if (hit(10)) padSprint = !padSprint
+    else if (stickIdle > 0.3) padSprint = false
     if (now.some(Boolean) || lx || ly || rx || ry) input.device = 'pad'
     if (input.device === 'pad') {
       input.moveX = lx
@@ -117,17 +141,20 @@ export function pollInput(dt: number) {
       input.aim = now[6]
       input.fire = now[7]
       input.firePressed = hit(7)
-      input.sprint = now[10] || now[1]
+      input.sprint = padSprint || now[1]
       input.reload = hit(2)
-      input.kick = hit(0)
+      input.roll = hit(0)
+      input.power = hit(2)
       input.grenade = hit(3)
       input.confirm = hit(0)
-      input.turn = hit(13)
+      input.turn = hit(11)
       input.pause = hit(9)
       input.navY = (hit(13) ? 1 : 0) - (hit(12) ? 1 : 0)
       input.use = hit(0)
-      input.skill = hit(12)
-      input.hold = now[12]
+      input.skill = hit(4)
+      input.shake = hit(3)
+      input.dpad = [12, 15, 13, 14].findIndex(hit)
+      input.hold = now[4]
       input.multi = hit(8)
       input.next = hit(8)
       input.back = hit(1)
@@ -152,5 +179,5 @@ export function rumble(strong: number, weak: number, ms: number) {
 
 /** 메뉴를 보는 동안에도 세상이 흐를 때 캐릭터가 멋대로 움직이지 않게 한다. */
 export function blankInput() {
-  Object.assign(input, { moveX: 0, moveY: 0, lookX: 0, lookY: 0, aim: false, fire: false, sprint: false, firePressed: false, reload: false, kick: false, grenade: false, turn: false, weapon: -1, cycle: 0, use: false, next: false, skill: false, hold: false })
+  Object.assign(input, { moveX: 0, moveY: 0, lookX: 0, lookY: 0, aim: false, fire: false, sprint: false, firePressed: false, reload: false, roll: false, grenade: false, turn: false, weapon: -1, dpad: -1, cycle: 0, use: false, next: false, skill: false, hold: false })
 }

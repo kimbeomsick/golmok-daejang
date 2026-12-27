@@ -11,6 +11,7 @@ interface P {
 
 export class Fx {
   trauma = 0
+  shakeScale = 1 // 설정에서 고른 화면 흔들림 세기
   private stop = 0
   private slow = 0
   private slowScale = 1
