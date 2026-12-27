@@ -2,6 +2,7 @@
 import * as THREE from 'three'
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { Layer, readClip, type ClipName, type PlayOpts } from './play'
 import { IDLE, RUN, STRIDE, WALK } from './motion'
 import { outlineMat, toon, type Rig } from './rig'
 
@@ -14,8 +15,8 @@ export interface Motion {
   turn: number
   /** 0에서 1. 조준할 때는 상체 흔들림을 줄인다. */
   aim: number
-  /** 구르느라 다리를 몸쪽으로 접은 정도 */
-  tuck: number
+  /** 급하게 뒤로 돌 때 무릎을 굽히고 몸을 먼저 트는 정도. 왼쪽으로 돌면 + */
+  pivot: number
 }
 export interface Hero extends Rig {
   /** 어깨에서 총을 쥔 손까지의 길이 */
@@ -23,6 +24,17 @@ export interface Hero extends Rig {
   /** 왼손이 총열을 받치도록 왼팔을 안쪽으로 모으는 각도 */
   cross: number
   sync: (dt: number, m: Motion) => void
+  /** 총을 다는 곳. 평소에는 오른팔을 따르고, 온몸 동작을 하는 동안에는 진짜 손을 따라간다. */
+  hold: THREE.Group
+  /** 온몸 동작 */
+  full: Layer
+  /** 왼손으로 던진다. 다리와 오른손은 하던 일을 계속한다. */
+  toss: (speed: number) => void
+  /** 맞아서 상체가 움찔한다. */
+  flinch: () => void
+  play: (name: ClipName, o?: PlayOpts) => void
+  /** 모든 동작을 곧바로 멈춘다. */
+  reset: () => void
 }
 
 export interface Bones {
@@ -150,6 +162,7 @@ export function bindHero(model: THREE.Object3D, def: Bones, mat: THREE.MeshToonM
   const torso = group(waist)
   const [head, armL, armR, tail] = [group(torso), group(torso), group(torso), group(torso)]
   const [legL, legR] = [group(body), group(body)]
+  const hold = group(armR)
   body.add(model)
   root.updateMatrixWorld(true)
 
@@ -181,7 +194,7 @@ export function bindHero(model: THREE.Object3D, def: Bones, mat: THREE.MeshToonM
   const to = new THREE.Quaternion()
   /** 뼈가 body 기준으로 turn만큼 돌아간 자세가 되게 한다. 부모부터 차례로 불러야 한다. */
   const pose = (j: Joint, turn: THREE.Quaternion) => {
-    to.copy(turn).multiply(j.bend).multiply(j.rest)
+    to.copy(turn).multiply(j.rest)
     j.bone.quaternion.copy(chain(j.bone.parent!, inv).invert().multiply(to))
   }
 
@@ -230,27 +243,72 @@ export function bindHero(model: THREE.Object3D, def: Bones, mat: THREE.MeshToonM
   const lag = { x: 0, z: 0 } // 몸이 뒤늦게 따라오는 속도
   let roll = 0
   let calm = 0
+  let fast = 0 // 전력 질주
+  let clock = 0 // 전력 질주 동작의 위상
+  const full = new Layer()
+  const arm = new Layer()
+  const hurt = new Layer()
+  // 골반, 가슴, 머리, 왼팔 둘, 오른팔 둘, 왼다리 셋, 오른다리 셋
+  const goal = Array.from({ length: 13 }, () => new THREE.Quaternion())
+  const dash = new Float32Array(3 + 13 * 4)
+  const first = { throw: new Float32Array(dash.length), hit: new Float32Array(dash.length) }
+  readClip('throw', 0, first.throw)
+  readClip('hit', 10, first.hit) // 마지막 자세가 똑바로 선 자세다.
+  const q3 = new THREE.Quaternion()
+  const at3 = new THREE.Vector3()
+  const hand = bone(def.arms[1][2])
+  const joints: Joint[] = [hips, spine, skull, arms[0].up, arms[0].fore, arms[1].up, arms[1].fore, ...legs[0], ...legs[1]]
+  const pick = (from: Float32Array, i: number, out: THREE.Quaternion) => out.fromArray(from, 3 + i * 4).normalize()
+  /** 층의 가슴 움직임만 상체 전체에 얹는다. 총과 팔도 함께 흔들린다. */
+  const sway = (l: Layer, base: Float32Array, k: number) => {
+    if (l.weight <= 0) return
+    pick(l.now, 1, q).multiply(pick(base, 1, q2).invert())
+    waist.quaternion.premultiply(q3.identity().slerp(q, l.weight * k))
+  }
 
   return {
-    root, body, torso, head, armL, armR, legL, legR, tail, mat, grip,
+    root, body, torso, head, armL, armR, legL, legR, tail, mat, grip, hold, full,
+    play: (name, o) => full.play(name, o),
+    toss: (speed) => arm.play('throw', { speed, fade: 0.08 }),
+    flinch: () => hurt.play('hit', { fade: 0.05 }),
+    reset: () => [full, arm, hurt].forEach((l) => l.stop(true)),
     cross: Math.atan((armR.position.x - armL.position.x) / (grip + 0.2)),
     detail: () => {},
     sync: (dt, m) => {
       time += dt
-      moving = damp(moving, clamp(m.speed / 1.1, 0, 1), 12, dt)
+      for (const l of [full, arm, hurt]) l.update(dt)
+      // 제자리에서 몸을 돌릴 때도 발을 조금씩 옮긴다.
+      const shuffle = m.speed < 0.3 ? clamp(Math.abs(m.turn) * 0.12, 0, 0.45) : 0
+      moving = damp(moving, Math.max(shuffle, clamp(m.speed / 1.1, 0, 1)), 12, dt)
       gait = damp(gait, clamp((m.speed - 1.9) / 1.9, 0, 1), 9, dt)
+      fast = damp(fast, clamp((m.speed - 4.2) / 1.2, 0, 1), 7, dt)
       calm = damp(calm, m.aim, 12, dt)
       // 뒤로 갈 때는 걸음을 거꾸로 돌리고, 옆으로 갈 때는 다리만 그쪽으로 튼다.
       const back = Math.abs(m.dir) > 1.8
       const want = m.speed < 0.3 ? 0 : back ? m.dir - Math.sign(m.dir) * Math.PI : m.dir
       way = damp(way, want, 10, dt)
-      // 한 걸음 길이를 속도에 맞춰 발이 미끄러지지 않게 한다.
-      phase += ((m.speed * dt) / (lerp(1.8, 3.95, gait) * legLen)) * (back ? -1 : 1)
+      // 한 걸음 길이를 속도에 맞춰 발이 미끄러지지 않게 한다. 조준하면 보폭이 짧아진다.
+      const cycle = lerp(lerp(1.8, 3.95, gait), 5.2, fast) * lerp(1, 0.8, calm)
+      const step = ((m.speed * dt) / (cycle * legLen)) * (back ? -1 : 1) + (shuffle ? Math.abs(m.turn) * dt * 0.22 : 0)
+      phase += step
+      clock = (((clock + step) % 1) + 1) % 1
 
       buf.fill(0)
       sample(IDLE, time / 2.6, 1 - moving, buf)
       sample(WALK, phase, moving * (1 - gait), buf)
-      sample(RUN, phase, moving * gait, buf)
+      sample(RUN, phase, moving * gait * (1 - fast), buf)
+      if (fast > 0.01) {
+        readClip('sprint', clock * 0.6666, dash)
+        const k = moving * gait * fast
+        for (let i = 0; i < 3; i++) buf[i] += dash[i] * k
+        // 팔을 뺀 아홉 관절만 섞는다.
+        for (let i = 0; i < 9; i++) {
+          const [a, b] = [3 + i * 4, 3 + (i < 3 ? i : i + 4) * 4]
+          let dot = 0
+          for (let n = 0; n < 4; n++) dot += buf[a + n] * dash[b + n]
+          for (let n = 0; n < 4; n++) buf[a + n] += dash[b + n] * (dot < 0 ? -k : k)
+        }
+      }
 
       // 출발하고 멈출 때, 방향을 틀 때 몸이 기운다.
       const vx = -Math.sin(m.dir) * m.speed
@@ -259,32 +317,73 @@ export function bindHero(model: THREE.Object3D, def: Bones, mat: THREE.MeshToonM
       lag.z = damp(lag.z, vz, 5, dt)
       roll = damp(roll, clamp(m.turn, -8, 8) * m.speed * 0.006, 8, dt)
       const loose = 1 - calm * 0.7
+      // 조준하면 무릎을 살짝 굽히고 왼발을 앞에 둔다. 급히 돌 때는 더 깊이 앉는다.
+      const still = 1 - moving
+      const spinning = Math.abs(m.pivot)
+      const dip = Math.min(0.75, calm * lerp(0.16, 0.3, still) + spinning * 0.42)
+      const split = calm * still * 0.24 + m.pivot * 0.3
 
       shift.set(buf[0], buf[1], buf[2]).multiplyScalar(legLen)
+      shift.y -= legLen * (1 - Math.cos(dip) * Math.cos(split))
       waist.position.copy(base).add(shift)
-      hips.bone.position.copy(hipsRest).add(shift.applyMatrix4(toHips))
-      waist.quaternion.identity().slerp(read(1, q), loose)
-      waist.quaternion.premultiply(q.setFromEuler(e.set(clamp(vz - lag.z, -4, 4) * 0.05 * loose, 0, (roll - clamp(vx - lag.x, -4, 4) * 0.04) * loose)))
+      waist.quaternion.identity().slerp(read(1, q), loose * (1 - fast * 0.4))
+      const strafe = vx * calm * 0.035 // 옆걸음을 할 때 가는 쪽으로 기운다.
+      waist.quaternion.premultiply(q.setFromEuler(e.set(clamp(vz - lag.z, -4, 4) * 0.05 * loose - spinning * 0.12, m.pivot * 0.45, (roll - clamp(vx - lag.x, -4, 4) * 0.04) * loose - strafe)))
+      sway(arm, first.throw, 0.25)
+      sway(hurt, first.hit, 1)
 
-      yaw.setFromAxisAngle(Y, way * 0.5)
-      pose(hips, read(0, q).premultiply(yaw))
-      pose(spine, chain(torso, q))
+      // 평소 자세를 먼저 정한다.
+      yaw.setFromAxisAngle(Y, way * lerp(0.5, 0.22, calm))
+      read(0, goal[0]).premultiply(yaw)
+      chain(torso, goal[1])
       // 머리는 몸통 흔들림을 덜 받아 시선이 안정된다.
-      pose(skull, q.copy(torso.quaternion).multiply(head.quaternion).premultiply(q2.identity().slerp(waist.quaternion, 0.25)))
-      if (tailJ) pose(tailJ, chain(tail, q))
-      for (const { g, up, fore } of arms) {
+      goal[2].copy(torso.quaternion).multiply(head.quaternion).premultiply(q2.identity().slerp(waist.quaternion, 0.25))
+      arms.forEach(({ g, up, fore }, i) => {
         chain(g, q)
-        pose(up, q)
-        pose(fore, q)
-      }
+        goal[3 + i * 2].copy(q).multiply(up.bend)
+        goal[4 + i * 2].copy(q).multiply(fore.bend)
+      })
       yaw.setFromAxisAngle(Y, way)
-      const k = m.tuck
-      legs.forEach((leg, i) => leg.forEach((j, n) => {
-        read(3 + i * 3 + n, q).premultiply(yaw)
-        // 구르기: 무릎을 가슴으로 당기고 정강이를 뒤로 접는다.
-        if (k > 0) q.slerp(q2.setFromAxisAngle(X, n === 0 ? 1.9 : -0.3), k)
-        pose(j, q)
-      }))
+      // 총을 겨눈 채 옆으로 갈 때는 무릎이 앞을 보게 두고 다리만 옆으로 딛는다.
+      q3.setFromAxisAngle(Y, -way * 0.6 * calm)
+      for (let i = 0; i < 2; i++) {
+        const [t, s, f] = [goal[7 + i * 3], goal[8 + i * 3], goal[9 + i * 3]]
+        ;[t, s, f].forEach((o, n) => read(3 + i * 3 + n, o))
+        // 무릎과 발목이 굽는 방향은 그대로 두려고 앞 관절에 대한 회전으로 바꿔 둔다.
+        f.premultiply(q.copy(s).invert())
+        s.premultiply(q.copy(t).invert())
+        t.premultiply(yaw).multiply(q3)
+        const lean = i ? -split : split
+        t.premultiply(q.setFromAxisAngle(X, dip + lean))
+        s.premultiply(q.setFromAxisAngle(X, -dip * 2)).premultiply(t)
+        f.premultiply(q.setFromAxisAngle(X, dip - lean)).premultiply(s)
+      }
+
+      // 그 위에 동작을 덮는다.
+      const w = full.weight * full.weight * (3 - 2 * full.weight)
+      if (arm.weight > 0) for (const i of [3, 4]) goal[i].slerp(pick(arm.now, i, q), arm.weight)
+      if (w > 0) {
+        for (let i = 0; i < 13; i++) goal[i].slerp(pick(full.now, i, q), w)
+        shift.lerp(at3.set(full.now[0], full.now[1], full.now[2]).multiplyScalar(legLen), w)
+      }
+
+      hips.bone.position.copy(hipsRest).add(shift.applyMatrix4(toHips))
+      joints.forEach((j, i) => {
+        pose(j, goal[i])
+        if (i === 2 && tailJ) pose(tailJ, chain(tail, q).slerp(q2.copy(goal[1]).multiply(tail.quaternion), w))
+      })
+
+      // 온몸 동작을 하는 동안에는 총이 진짜 손을 따라간다.
+      hold.position.set(0, 0, 0)
+      hold.quaternion.identity()
+      if (w > 0) {
+        root.updateWorldMatrix(true, true)
+        hand.getWorldPosition(at3)
+        body.worldToLocal(at3).add(shift.set(0, grip - 0.05, 0).applyQuaternion(goal[6]))
+        armR.worldToLocal(body.localToWorld(at3))
+        hold.position.copy(at3).multiplyScalar(w)
+        hold.quaternion.slerp(chain(armR, q).invert().multiply(goal[6]), w)
+      }
     },
   }
 }

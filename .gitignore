@@ -4,3 +4,6 @@ dist
 # 원본 모델은 용량이 커서 올리지 않는다. 게임은 public/models의 변환본을 쓴다.
 charector model/
 .omc/
+
+# 동작 원본은 용량이 커서 올리지 않는다. 게임은 tools/bake-motion.mjs로 뽑은 src/clips.ts를 쓴다.
+assets/motion/

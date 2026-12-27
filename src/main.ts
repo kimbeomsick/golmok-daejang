@@ -11,6 +11,7 @@ import { CORDELIA, GOTH, KNIGHT, RAVEN, ROOM, STALLS, STAND_IN, SUNNY, VOICES, b
 import { MUZZLE, buildGuns, buildRig, cone, cyl, furColor, toon, weld, type Rig } from './rig'
 import { buildKnight } from './knight'
 import { MODELS, loadModel, type Hero, type Motion } from './model'
+import { clipSec, readZombie, type ClipName } from './play'
 import { GAS_SPOTS, N, buildWorld, clearPath, flowAt, flowNext, flowTo, mapImage, pickCell, pushOut, rayWorld } from './world'
 
 const $ = (id: string) => document.getElementById(id)!
@@ -127,11 +128,13 @@ for (const g of guns) g.rotation.x = -Math.PI / 2
 /** 주인공을 바꾸고 총을 새 손에 쥐여 준다. */
 function useRig(next: Hero) {
   scene.remove(rig.root)
+  rig.reset()
   rig = next
+  rig.reset()
   scene.add(rig.root)
   for (const g of guns) {
     g.position.set(0, -rig.grip, 0)
-    rig.armR.add(g)
+    rig.hold.add(g)
   }
 }
 useRig(rig)
@@ -139,10 +142,10 @@ useRig(rig)
 const player = {
   pos: V(0, 0, 3.4), vel: V(), yaw: 0, pitch: 0, face: 0, turnLeft: 0,
   aim: 0, weapon: 0, cool: 0, reload: 0, reloadMax: 1, mag: [0, 0, 0],
-  bloom: 0, rollT: 0, rollCd: 0, rollDir: V(), dodged: false, recoil: 0, step: 0, raise: 0, hurtT: 0, queued: 0, dead: false,
+  bloom: 0, rollT: 0, rollCd: 0, rollDir: V(), dodged: false, recoil: 0, step: 0, drawT: 0, drawFrom: 0, pivotT: 0, pivotDir: 1, riseT: 0, hurtT: 0, queued: 0, dead: false,
   punch: 0, throwT: 0, safeT: 0, skillT: 0, skillCd: 0,
 }
-const STILL: Motion = { speed: 0, dir: 0, turn: 0, aim: 0, tuck: 0 }
+const STILL: Motion = { speed: 0, dir: 0, turn: 0, aim: 0, pivot: 0 }
 let motion = STILL
 let run: RunState
 const magSize = (w: number) => Math.round(run.guns[w].mag * run.mods.mag)
@@ -159,8 +162,8 @@ function newRun() {
   for (const g of guns) (g.material as THREE.MeshToonMaterial).emissive.set(0)
   player.pos.set(0, 0, 3.4)
   player.vel.set(0, 0, 0)
-  rig.body.rotation.set(0, 0, 0)
-  rig.body.position.set(0, 0, 0)
+  player.drawT = player.pivotT = player.riseT = 0
+  rig.reset()
 }
 
 // ---------- 적, 아이템, 가스통 ----------
@@ -845,6 +848,7 @@ function goEndless() {
   wave++
   eventT = SURPRISE.at
   bossT = DIRECTOR.bossEvery
+  rig.reset()
   setState('play')
   message('무한 모드')
   sfx.wave()
@@ -853,19 +857,20 @@ function goEndless() {
 function lose() {
   if (player.dead) return
   player.dead = true
-  deathT = 1.6
+  deathT = 2.3
+  rig.play('death', { speed: 1.2, hold: true })
   sfx.over()
   // 같이 할 때는 친구가 일으켜 줄 때까지 누워서 기다린다.
   if (online()) return message('쓰러졌다')
-  fx.slowmo(1.2, 0.25)
+  fx.slowmo(0.7, 0.35)
 }
 /** 친구가 일으켜 주거나 웨이브가 끝나서 다시 일어난다. */
 function getUp() {
   player.dead = false
   run.hp = run.maxHp / 2
   player.safeT = 2.5
-  rig.body.rotation.set(0, 0, 0)
-  rig.body.position.set(0, 0, 0)
+  player.riseT = 0.75 // 일어나는 동안에는 발이 묶인다.
+  rig.play('getup', { speed: 1.7 })
   message('다시 일어났다')
   sfx.clear()
 }
@@ -1032,6 +1037,8 @@ function startRest() {
   stock = rollStock(run)
   void prepareShop()
 }
+/** 상점에서 기다리는 자세. 순서는 캐릭터 선택창과 같다. */
+const NPC_IDLE: ClipName[] = ['fold', 'fold', 'talk', 'rail', 'call']
 async function prepareShop() {
   const id = ++shopId
   shopReady = false
@@ -1050,6 +1057,8 @@ async function prepareShop() {
     r.armR.rotation.set(0.12, 0, 0.1)
     r.armL.rotation.set(0.12, 0, -0.1)
     r.mat.emissive.set(0)
+    r.reset()
+    r.play(NPC_IDLE[role], { loop: true, fade: 0.01 })
     return [{ role, rig: r, sign: nameSign(CHARS[role].name, STALLS[k]), x: ROOM.x + x, z, ry }]
   })
   shopReady = true
@@ -1076,6 +1085,7 @@ function closeShop() {
   shopId++
   for (const n of npcs) {
     scene.remove(n.rig.root, n.sign)
+    n.rig.reset()
     const mat = n.sign.material as THREE.MeshBasicMaterial
     mat.map?.dispose()
     mat.dispose()
@@ -1250,6 +1260,7 @@ function choose(i: number) {
   if ((o.price ?? 0) > run.cash) {
     sfx.empty()
     $('talktext').textContent = VOICES[talker!.role].broke
+    talker!.rig.play('no', { then: 'talk', speed: 1.3, fade: 0.2 })
     return
   }
   run.cash -= o.price ?? 0
@@ -1259,10 +1270,12 @@ function choose(i: number) {
 function openTalk(n: Npc) {
   talker = n
   const v = VOICES[n.role]
+  n.rig.play('talk', { loop: true, fade: 0.3 })
   setState('talk')
   mainMenu(shopVisits % 2 ? v.to[charSel] : v.hello[(shopVisits >> 1) % v.hello.length])
 }
 function closeTalk() {
+  talker?.rig.play(NPC_IDLE[talker.role], { loop: true, fade: 0.3 })
   talker = null
   talkTick = null
   setState('play')
@@ -1307,6 +1320,7 @@ function goodsMenu(text: string, sel = 0) {
       if (got >= 0) player.weapon = got
       refillMags()
       sfx.pickup()
+      talker!.rig.play('yes', { then: 'talk', speed: 1.3, fade: 0.2 })
       goodsMenu(VOICES[me].thanks, i)
     },
   }))
@@ -1442,7 +1456,7 @@ interface Mate {
   slot: number; char: number; rig: Hero | null; guns: THREE.Mesh[]; tag: THREE.Sprite
   pos: THREE.Vector3; goal: THREE.Vector3; face: number; pose: Pose | null
   hp: number; maxHp: number; dead: boolean; ready: boolean
-  rollT: number
+  rollT: number; drawT: number; drawFrom: number; pivotT: number; pivotDir: number
 }
 let mates: Mate[] = []
 let ready = false // 다음 웨이브로 갈 준비를 마쳤다.
@@ -1503,7 +1517,7 @@ function addMate(slot: number, char: number): Mate {
   map.colorSpace = THREE.SRGBColorSpace
   const tag = new THREE.Sprite(new THREE.SpriteMaterial({ map, fog: false, depthTest: false }))
   tag.scale.set(1.3, 0.325, 1)
-  const m: Mate = { slot, char, rig: null, guns: [], tag, pos: V(0, 0, 3.4), goal: V(0, 0, 3.4), face: 0, pose: null, hp: 100, maxHp: 100, dead: false, ready: false, rollT: 0 }
+  const m: Mate = { slot, char, rig: null, guns: [], tag, pos: V(0, 0, 3.4), goal: V(0, 0, 3.4), face: 0, pose: null, hp: 100, maxHp: 100, dead: false, ready: false, rollT: 0, drawT: 0, drawFrom: 0, pivotT: 0, pivotDir: 1 }
   mates.push(m)
   mates.sort((a, b) => a.slot - b.slot)
   // 같은 캐릭터를 여럿이 고를 수 있으므로 몸을 새로 만든다.
@@ -1516,7 +1530,7 @@ function addMate(slot: number, char: number): Mate {
       for (const g of m.guns) {
         g.rotation.x = -Math.PI / 2
         g.position.set(0, -hero.grip, 0)
-        hero.armR.add(g)
+        hero.hold.add(g)
       }
       hero.root.visible = tag.visible = false // 싸움이 시작되면 updateMates가 보여 준다.
       scene.add(hero.root, tag)
@@ -1536,7 +1550,15 @@ function takePose(m: Mate, p: Pose) {
   if (!Array.isArray(p?.p) || !p.p.every(Number.isFinite) || !Array.isArray(p.v)) return
   if (!m.pose || Math.hypot(p.p[0] - m.pos.x, p.p[1] - m.pos.z) > 6) m.pos.set(p.p[0], 0, p.p[1]) // 상점을 드나들 때는 곧바로 옮긴다.
   m.goal.set(p.p[0], 0, p.p[1])
-  if (p.o && !m.pose?.o) m.rollT = ROLL.time
+  if (p.o && !m.pose?.o) {
+    m.rollT = ROLL.time
+    m.rig?.play('roll', { speed: clipSec('roll') / ROLL.time, fade: 0.09 })
+  }
+  if (p.d && !m.dead) m.rig?.play('death', { speed: 1.2, hold: true })
+  if (!p.d && m.dead) m.rig?.play('getup', { speed: 1.7 })
+  if (!p.d && p.h < m.hp - 0.5) m.rig?.flinch()
+  if (m.pose && p.w !== m.pose.w && WEAPONS[p.w] && WEAPONS[m.pose.w]) Object.assign(m, { drawT: DRAW, drawFrom: m.pose.w })
+  if (m.pose && !p.o && !p.d && Math.abs(angleTo(m.face, p.f)) > 2.1 && m.pivotT <= 0) Object.assign(m, { pivotT: PIVOT, pivotDir: Math.sign(angleTo(m.face, p.f)) })
   Object.assign(m, { pose: p, hp: p.h, maxHp: p.m, dead: p.d, ready: p.r })
 }
 
@@ -1558,25 +1580,27 @@ function updateMates(dt: number) {
     r.root.rotation.y = m.face
     m.tag.position.set(m.pos.x, m.dead ? 1.1 : 2.35, m.pos.z)
     m.rollT = m.dead ? 0 : Math.max(0, m.rollT - dt)
-    let tuck = 0
-    if (m.dead) {
-      r.body.rotation.x = damp(r.body.rotation.x, Math.PI / 2, 5, dt)
-      r.body.position.y = damp(r.body.position.y, 0.15, 5, dt)
-    } else tuck = rollBody(r.body, m.rollT)
+    m.drawT = Math.max(0, m.drawT - dt)
+    m.pivotT = Math.max(0, m.pivotT - dt)
+    const arms = gunArms(r, p.w, m.drawT, m.drawFrom, 0)
     const sp = m.dead ? 0 : Math.hypot(p.v[0], p.v[1])
-    const lift = p.a ? Math.PI / 2 + p.q : 0.75
+    const lift = p.a ? Math.PI / 2 + p.q : 0.75 + clamp((sp - 4.2) / 1.2, 0, 1) * 0.5
     const turn = (g: THREE.Object3D, x: number, y: number, z: number) => g.rotation.set(damp(g.rotation.x, x, 18, dt), damp(g.rotation.y, y, 18, dt), damp(g.rotation.z, z, 18, dt))
-    turn(r.torso, -tuck * 0.9, 0, 0)
-    turn(r.head, p.a ? p.q * 0.6 : 0, 0, 0)
-    turn(r.armR, tuck ? 1.3 : lift, 0, -0.12)
-    turn(r.armL, tuck ? 1.3 : lift + 0.1, 0, tuck ? 0.3 : r.cross)
+    const [ar, al] = [arms.right(lift), arms.left(lift + 0.1)]
+    turn(r.torso, p.a ? -0.06 : 0, 0, 0)
+    turn(r.head, p.a ? p.q * 0.6 : 0, 0, p.a ? -0.13 : 0)
+    turn(r.armR, ar[0], 0, ar[1])
+    turn(r.armL, al[0], 0, al[1])
     r.mat.emissive.set(p.s ? 0x553a10 : 0)
-    m.guns.forEach((g, i) => (g.visible = i === p.w))
-    r.sync(dt, m.dead ? STILL : { speed: sp, dir: sp > 0.3 ? angleTo(m.face, Math.atan2(-p.v[0], -p.v[1])) : 0, turn: dt > 0 ? angleTo(old, m.face) / dt : 0, aim: p.a ? 1 : 0, tuck })
+    m.guns.forEach((g, i) => (g.visible = i === arms.gun))
+    r.sync(dt, m.dead ? STILL : { speed: sp, dir: sp > 0.3 ? angleTo(m.face, Math.atan2(-p.v[0], -p.v[1])) : 0, turn: dt > 0 ? angleTo(old, m.face) / dt : 0, aim: p.a ? 1 : 0, pivot: pivotNow(m.pivotT, m.pivotDir) })
   }
   const down = player.dead ? undefined : mates.find((m) => m.dead && Math.hypot(m.pos.x - player.pos.x, m.pos.z - player.pos.z) < 2.2)
   helping = !!down
   helpT = down && input.hold ? helpT + dt : 0
+  // 일으키는 동안 무릎을 꿇는다.
+  const kneel = helpT > 0 && Math.hypot(player.vel.x, player.vel.z) < 0.6 && player.rollT <= 0
+  if (kneel !== (rig.full.name === 'help')) kneel ? rig.play('help', { loop: true, fade: 0.25 }) : rig.full.stop()
   if (player.dead) {
     $('prompt').style.display = 'block'
     $('prompt').textContent = '친구가 일으켜 줄 때까지 기다려라'
@@ -1688,6 +1712,7 @@ const loud = (at: THREE.Vector3) => 0.7 / (1 + at.distanceTo(player.pos) * 0.12)
 function showShared(m: Msg) {
   const who = mateAt(m.by)
   if (!who) return
+  if (m.t === 'nade' && !m.rocket) who.rig?.toss(1.7)
   if (m.t === 'gas') {
     const g = gas[m.i]
     if (g?.live) popGas(g, true)
@@ -2040,6 +2065,7 @@ function hurtPlayer(d: number) {
   }
   run.hp -= d * run.mods.armor
   player.hurtT = 0.35
+  rig.flinch()
   fx.shake(0.45)
   sfx.hurt()
   rumble(0.9, 0.4, 180)
@@ -2206,6 +2232,7 @@ function popRocket(n: Nade) {
 function throwGrenade() {
   run.grenades--
   player.throwT = 0.4
+  rig.toss(1.7)
   player.reload = 0
   player.face = player.yaw
   const dir = camera.getWorldDirection(V())
@@ -2471,21 +2498,35 @@ function updateGems(dt: number) {
 
 // ---------- 갱신 ----------
 
-/** 발밑이 아니라 몸 한가운데를 축으로 앞으로 한 바퀴 돈다. 다리를 접은 정도를 돌려준다. */
-function rollBody(body: THREE.Object3D, rollT: number) {
-  const rolled = rollT > 0 ? 1 - rollT / ROLL.time : 0
-  const tuck = Math.min(1, Math.sin(rolled * Math.PI) * 1.6)
-  const spin = rolled * rolled * (3 - 2 * rolled) * Math.PI * 2
-  body.rotation.x = -spin
-  body.position.set(0, lerp(0.85, 0.5, tuck) - 0.85 * Math.cos(spin), 0.85 * Math.sin(spin))
-  return tuck
+const DRAW = 0.34 // 총을 바꿔 드는 시간
+const PIVOT = 0.36 // 발을 짚고 돌아서는 시간
+const pivotNow = (t: number, dir: number) => (t > 0 ? Math.sin((1 - t / PIVOT) ** 0.7 * Math.PI) * dir : 0)
+/** 발을 짚고 급히 돌아선다. */
+function startPivot(dir: number) {
+  player.pivotT = PIVOT
+  player.pivotDir = dir
+  fx.burst(V(player.pos.x, 0.1, player.pos.z), 6, 0x8a8490, 1.8, 0.12, 0.45, 2)
+}
+/** 총을 바꿔 들거나 장전할 때 두 팔이 갈 곳. 권총은 허리춤에서, 긴 총은 등 뒤에서 꺼낸다. */
+function gunArms(r: Hero, weapon: number, drawT: number, from: number, reload: number) {
+  const k = drawT > 0 ? 1 - drawT / DRAW : 1
+  const swapped = k >= 0.42
+  const gun = swapped ? weapon : from
+  const away = drawT > 0 ? Math.sin(Math.min(1, swapped ? 0.5 + ((k - 0.42) / 0.58) * 0.5 : (k / 0.42) * 0.5) * Math.PI) : 0
+  const [hx, hz] = gun === 0 ? [-0.35, 0.1] : [2.75, 0.3]
+  // 왼손은 허리에서 탄창을 꺼내 와서 끼우고 마지막에 한 번 친다.
+  const mag = reload > 0 ? (reload < 0.25 ? reload / 0.25 : reload < 0.5 ? 1 : Math.max(0, 1 - (reload - 0.5) / 0.25)) : 0
+  const slap = reload > 0.8 ? Math.sin(((reload - 0.8) / 0.2) * Math.PI) * 0.22 : 0
+  return {
+    gun,
+    right: (lift: number): [number, number] => [lerp(lift, hx, away) + slap * 0.4, lerp(-0.12, hz, away)],
+    left: (lift: number): [number, number] => [lerp(lerp(lift, 0.55, away), 0.05, mag) - slap, lerp(lerp(r.cross, 0.15, away), -0.12, mag)],
+  }
 }
 function updatePlayer(dt: number, real: number) {
   const p = player
   if (p.dead) {
     motion = STILL
-    rig.body.rotation.x = damp(rig.body.rotation.x, Math.PI / 2, 5, dt)
-    rig.body.position.y = damp(rig.body.position.y, 0.15, 5, dt)
     return
   }
   // 시점. 게임패드는 적 근처에서 조준이 느려진다.
@@ -2496,7 +2537,10 @@ function updatePlayer(dt: number, real: number) {
   }
   p.yaw -= input.lookX * sens
   p.pitch = clamp(p.pitch - input.lookY * sens, -1.1, 1)
-  if (input.turn && !p.turnLeft) p.turnLeft = Math.PI
+  if (input.turn && !p.turnLeft) {
+    p.turnLeft = Math.PI
+    startPivot(1)
+  }
   if (p.turnLeft) {
     const s = Math.min(p.turnLeft, real * 15)
     p.yaw += s
@@ -2512,6 +2556,8 @@ function updatePlayer(dt: number, real: number) {
   p.rollCd -= dt
   if (input.roll && p.rollT <= 0 && p.rollCd <= 0) {
     p.rollT = ROLL.time
+    p.drawT = p.pivotT = 0
+    rig.play('roll', { speed: clipSec('roll') / ROLL.time, fade: 0.09 })
     p.rollCd = ROLL.time + ROLL.cool / run.mods.roll ** 3
     p.dodged = false
     if (mv.length() > 0.2) p.rollDir.copy(mv).normalize()
@@ -2539,10 +2585,12 @@ function updatePlayer(dt: number, real: number) {
   if (cycle) do nw = (nw + cycle + WEAPONS.length) % WEAPONS.length
     while (!run.owned[nw])
   if (nw !== p.weapon && run.owned[nw]) {
+    const old = p.weapon
     p.weapon = nw
     p.reload = 0
     p.cool = 0.22
-    p.raise = 1
+    p.drawT = DRAW
+    p.drawFrom = old
     sfx.reloadOut()
   }
   const w = run.guns[p.weapon]
@@ -2564,6 +2612,7 @@ function updatePlayer(dt: number, real: number) {
     p.queued = 0
     if (p.mag[p.weapon] > 0) {
       p.face = p.yaw
+      p.drawT = 0
       fire()
     } else {
       sfx.empty()
@@ -2573,14 +2622,16 @@ function updatePlayer(dt: number, real: number) {
   }
   p.bloom = damp(p.bloom, 0, 5, dt)
   p.recoil = damp(p.recoil, 0, 16, dt)
-  p.raise = damp(p.raise, 0, 10, dt)
+  p.drawT = Math.max(0, p.drawT - dt)
+  p.pivotT = Math.max(0, p.pivotT - dt)
+  p.riseT -= dt
   p.punch = damp(p.punch, 0, 13, dt)
   p.hurtT -= real
   p.safeT -= dt
 
   // 이동
   const sprint = input.sprint && !aiming && mv.length() > 0.3
-  const speed = (aiming ? 1.9 : sprint ? 5.6 : 3.4) * run.mods.speed * (using(SUNNY) ? 1.5 : 1)
+  const speed = (p.riseT > 0 ? 0.15 : 1) * (aiming ? 1.9 : sprint ? 5.6 : 3.4) * run.mods.speed * (using(SUNNY) ? 1.5 : 1)
   if (busy) {
     // 끝으로 갈수록 느려진다.
     p.vel.copy(p.rollDir).multiplyScalar(ROLL.speed * run.mods.roll * (0.55 + 0.45 * (p.rollT / ROLL.time)) * Math.sqrt(run.mods.speed))
@@ -2597,45 +2648,41 @@ function updatePlayer(dt: number, real: number) {
   const oldFace = p.face
   if (!busy) {
     const want = aiming ? p.yaw : sp > 0.4 ? Math.atan2(-p.vel.x, -p.vel.z) : p.face
+    // 달리던 쪽과 반대로 꺾으면 발을 짚고 돌아선다.
+    const gap = angleTo(p.face, want)
+    if (!aiming && sp > 1.2 && Math.abs(gap) > 2.1 && p.pivotT <= 0 && !p.turnLeft) startPivot(Math.sign(gap))
     p.face += angleTo(p.face, want) * (1 - Math.exp(-(aiming ? 22 : 11) * dt))
   }
   p.step += sp * dt * 2.5
   rig.root.position.copy(p.pos)
   rig.root.rotation.y = p.face
-  const tuck = rollBody(rig.body, p.rollT)
   motion = {
     speed: sp,
     dir: sp > 0.3 ? angleTo(p.face, Math.atan2(-p.vel.x, -p.vel.z)) : 0,
     turn: dt > 0 ? angleTo(oldFace, p.face) / dt : 0,
     aim: aiming ? 1 : 0,
-    tuck,
+    pivot: pivotNow(p.pivotT, p.pivotDir),
   }
+  // 이긴 뒤 가만히 있으면 춤을 춘다.
+  const party = winning() && sp < 0.3 && !aiming && !busy
+  if (party !== (rig.full.name === 'dance')) party ? rig.play('dance', { loop: true, fade: 0.3 }) : rig.full.stop()
 
   // 상체. 목표 자세를 정하고 부드럽게 따라가게 한다. 다리와 허리는 rig.sync가 움직인다.
   const rel = p.reload > 0 ? Math.sin((1 - p.reload / p.reloadMax) * Math.PI) : 0
-  const lift = (aiming ? Math.PI / 2 + p.pitch : 0.75 + Math.min(0.25, sp * 0.045) + Math.sin(p.step * 2) * Math.min(0.05, sp * 0.012)) + p.recoil * 0.14 - rel * 0.55 - p.raise * 0.8
-  const armL: [number, number] = [lift - rel * 0.5 + (p.weapon === 0 ? 0 : 0.1), rig.cross + rel * 0.35]
-  let bow = p.recoil * 0.08
-  if (p.throwT > 0) {
-    const t = 1 - p.throwT / 0.4
-    armL[0] = lerp(3.4, 0.5, t)
-    armL[1] = 0.1
-    bow = lerp(0.25, -0.25, t)
-  }
-  if (busy) {
-    armL[0] = 1.3
-    armL[1] = 0.3
-    bow = -tuck * 0.9
-  }
+  const arms = gunArms(rig, p.weapon, p.drawT, p.drawFrom, p.reload > 0 ? 1 - p.reload / p.reloadMax : 0)
+  const lift = (aiming ? Math.PI / 2 + p.pitch : 0.75 + Math.min(0.25, sp * 0.045) + Math.sin(p.step * 2) * Math.min(0.05, sp * 0.012)) + p.recoil * 0.14 + (aiming ? -rel * 0.35 : rel * 0.45 + clamp((sp - 4.2) / 1.2, 0, 1) * 0.5) + Math.abs(motion.pivot) * 0.15
+  const armL = arms.left(lift + (p.weapon === 0 ? 0 : 0.1))
+  const armR = arms.right(lift)
+  const bow = p.recoil * 0.08 - (aiming ? 0.06 : 0) // 조준하면 어깨를 총에 붙이고 앞으로 기운다.
   const ease = (g: THREE.Object3D, x: number, y: number, z: number, k: number) => g.rotation.set(damp(g.rotation.x, x, k, dt), damp(g.rotation.y, y, k, dt), damp(g.rotation.z, z, k, dt))
-  const quick = aiming || busy || p.throwT > 0 ? 26 : 12
+  const quick = aiming || p.drawT > 0 || p.reload > 0 ? 26 : 12
   ease(rig.torso, bow, 0, 0, 18)
-  ease(rig.head, aiming ? p.pitch * 0.6 : 0, aiming ? 0 : clamp(angleTo(p.face, p.yaw), -0.8, 0.8), 0, 14)
-  ease(rig.armR, busy ? 1.3 : lift, 0, -0.12, quick)
+  ease(rig.head, aiming ? p.pitch * 0.6 : 0, aiming ? 0 : clamp(angleTo(p.face, p.yaw), -0.8, 0.8), aiming ? -0.13 : 0, 14)
+  ease(rig.armR, armR[0], 0, armR[1], quick)
   ease(rig.armL, armL[0], 0, armL[1], quick)
   rig.tail.rotation.set(Math.sin(clock * 3) * 0.12 + sp * 0.04, Math.sin(clock * 2.1 + p.step * 0.5) * (0.25 + sp * 0.05), 0)
   guns.forEach((g, i) => {
-    g.visible = i === p.weapon
+    g.visible = i === arms.gun && !party
     g.position.y = -rig.grip + p.recoil * 0.13 // 반동으로 총이 뒤로 밀린다.
   })
   rig.mat.emissive.setRGB(Math.max(0, p.hurtT) * 1.6, 0, 0)
@@ -2749,14 +2796,20 @@ function bossMove(e: Enemy, dt: number, dp: number, who: Actor | null): { x: num
   return { x: m.dir.x, z: m.dir.z, speed: CHARGE.speed }
 }
 
+const zbuf = new Float32Array(24)
+const zq = Array.from({ length: 6 }, () => new THREE.Quaternion())
+const zinv = new THREE.Quaternion()
+const ztwist = new THREE.Quaternion()
+const zeuler = new THREE.Euler()
 function poseEnemy(e: Enemy, speed: number, dt: number) {
   const r = e.rig
   e.step += speed * dt * 3.2
   const sw = speed ? Math.sin(e.step) : 0
+  const runner = e.type.key === 'runner'
   r.root.position.copy(e.pos)
   r.root.rotation.y = e.yaw
-  r.legL.rotation.x = sw * 0.75
-  r.legR.rotation.x = e.type.key === 'runner' ? -sw * 0.75 : -sw * 0.28 // 한쪽 다리를 끈다.
+  r.legL.rotation.set(sw * 0.75, 0, 0)
+  r.legR.rotation.set(runner ? -sw * 0.75 : -sw * 0.28, 0, 0) // 한쪽 다리를 끈다.
   r.body.position.y = Math.abs(sw) * 0.05
   r.tail.rotation.y = Math.sin(clock * 4 + e.step) * 0.4
   if (e.stagger > 0) {
@@ -2764,16 +2817,39 @@ function poseEnemy(e: Enemy, speed: number, dt: number) {
     r.head.rotation.set(-0.4, 0, Math.sin(clock * 11) * 0.3)
     r.armL.rotation.set(0.5, 0, 0)
     r.armR.rotation.set(0.5, 0, 0)
-  } else {
-    const wind = e.windup > 0 || (e.move && !e.move.on) ? 1 : 0
-    const hitPose = e.cool > 0.6 && !wind && !e.type.ranged ? 1 : 0
-    const arm = wind ? 2.6 : hitPose ? 0.9 : 1.45
-    r.torso.rotation.set(damp(r.torso.rotation.x, wind ? 0.3 : hitPose ? -0.5 : e.type.key === 'runner' ? -0.35 : -0.12, 14, dt) + Math.abs(e.twist) * 0.35, e.twist, sw * 0.13 + e.tilt * 0.2)
+    return
+  }
+  const wind = e.windup > 0 || (e.move && !e.move.on) ? 1 : 0
+  if (wind && Math.sin(clock * 50) > 0) r.mat.emissive.setRGB(0.6, 0.08, 0.02)
+  if (e.type.ranged || e.move) {
+    // 뱉거나 덮치기 전에는 두 팔을 치켜든다.
+    const arm = wind ? 2.6 : 1.45
+    r.torso.rotation.set(damp(r.torso.rotation.x, wind ? 0.3 : -0.12, 14, dt) + Math.abs(e.twist) * 0.35, e.twist, sw * 0.13 + e.tilt * 0.2)
     r.head.rotation.set(0.1 + Math.abs(e.twist) * 0.7, e.twist * 0.6, e.tilt + sw * 0.16)
     r.armR.rotation.set(damp(r.armR.rotation.x, arm + sw * 0.15, 16, dt), 0, 0)
     r.armL.rotation.set(damp(r.armL.rotation.x, (e.type.ranged && wind ? 1 : arm - e.tilt * 0.5) - sw * 0.15, 16, dt), 0, 0)
-    if (wind && Math.sin(clock * 50) > 0) r.mat.emissive.setRGB(0.6, 0.08, 0.02)
+    return
   }
+  // 할퀴기: 팔을 뒤로 뺐다가 피해가 들어가는 순간 휘두른다.
+  if (wind) readZombie('zhit', lerp(0.33, 0.1, clamp(e.windup / 0.48, 0, 1)), zbuf)
+  else if (e.cool > 0.25) {
+    // 짧게 내려친 다음 천천히 몸을 일으킨다.
+    const u = clamp((0.9 - e.cool) / 0.65, 0, 1)
+    readZombie('zhit', u < 0.2 ? lerp(0.33, 0.45, u / 0.2) : lerp(0.45, 0.8, (u - 0.2) / 0.8), zbuf)
+  }
+  else readZombie('zwalk', (((e.step / (Math.PI * 2) + clock * 0.06 + 0.1) % 1) + 1) % 1, zbuf)
+  zq.forEach((q, i) => q.fromArray(zbuf, i * 4).normalize())
+  // 원본은 허리가 깊이 굽어 있다. 허리가 통짜인 몸에 맞게 덜 굽히고, 머리는 앞을 보게 한다.
+  const [torso, head, armL, armR] = zq
+  torso.slerp(zinv.identity(), 0.6)
+  head.slerp(zinv.identity(), 0.65)
+  zinv.copy(torso).invert()
+  ztwist.setFromEuler(zeuler.set(Math.abs(e.twist) * 0.35 - (runner ? 0.2 : 0), e.twist, e.tilt * 0.2))
+  const k = 1 - Math.exp(-(wind || e.cool > 0.25 ? 26 : 14) * dt)
+  r.torso.quaternion.slerp(torso.premultiply(ztwist), k)
+  r.head.quaternion.slerp(head.premultiply(zinv).multiply(ztwist.setFromEuler(zeuler.set(Math.abs(e.twist) * 0.7, e.twist * 0.6, e.tilt))), k)
+  r.armL.quaternion.slerp(armL, k)
+  r.armR.quaternion.slerp(armR, k)
 }
 
 function updateEnemies(dt: number) {
@@ -3311,10 +3387,13 @@ function tick(real: number) {
       rig.torso.rotation.set(0, 0, 0)
       rig.head.rotation.set(0, 0, 0)
       motion = STILL
+      // 고른 캐릭터는 춤을 추고, 아직 열지 않은 캐릭터는 고개를 젓는다.
+      const act: ClipName | '' = state === 'title' ? '' : save.open[charSel] ? 'dance' : 'no'
+      if (rig.full.name !== act) act ? rig.play(act, { loop: true, fade: 0.3 }) : rig.full.stop()
       rig.armR.rotation.set(1, 0, -0.12)
       rig.armL.rotation.set(1, 0, rig.cross)
-      guns.forEach((g, i) => (g.visible = i === 1))
-    }
+      guns.forEach((g, i) => (g.visible = i === 1 && !act))
+    } else if (state === 'over') motion = STILL
     if (state === 'talk') motion = STILL
     rig.root.visible = state !== 'talk'
     rig.sync(dt, motion)
@@ -3354,7 +3433,7 @@ ticker.onmessage = () => document.hidden && online() && step(performance.now())
 if (import.meta.env.DEV)
   Object.assign(window, {
     game: {
-      tick, player, camera, fx, renderer, spawn, startGame, chooseCard, openSelect, pickChar,
+      tick, player, camera, fx, renderer, spawn, lose, getUp, win, addMate, takePose, updateMates, showShared, startGame, chooseCard, openSelect, pickChar,
       get rig() { return rig },
       get state() { return state },
       drop(kind: number) {
