@@ -5,5 +5,5 @@ dist
 charector model/
 .omc/
 
-# 동작 원본은 용량이 커서 올리지 않는다. 게임은 tools/bake-motion.mjs로 뽑은 src/clips.ts를 쓴다.
-assets/motion/
+# 동작, 무기, 캐릭터 원본은 용량이 커서 올리지 않는다. 동작은 tools/bake-motion.mjs로 뽑은 src/clips.ts를 쓴다.
+/assets/
